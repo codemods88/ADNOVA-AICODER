@@ -28,6 +28,7 @@ export type PreviewCaptureHook = (input: {
   path: string
   fullPage: boolean
   interactions?: PreviewInteraction[]
+  baseline?: 'update'
 }) => Promise<PreviewSnapshot>
 
 export interface ToolHost {
@@ -59,6 +60,8 @@ export interface ToolOutcome {
   denied?: boolean
   /** Images for the model when it supports vision (e.g. a preview capture). */
   images?: ChatImage[]
+  /** A capture that differs from its stored baseline. */
+  visual?: { route: string; changedPercent: number }
 }
 
 export const MAX_READ_BYTES = 256 * 1024
@@ -201,6 +204,10 @@ const TOOLS: ToolDefinition[] = [
         click: { type: 'string', description: 'CSS selector to click before capturing, e.g. "#save"' },
         selector: { type: 'string', description: 'CSS selector of the input to type into' },
         type: { type: 'string', description: 'Text to type into the selector above (focuses it first)' },
+        baseline: {
+          type: 'string',
+          description: '"update" replaces the stored screenshot baseline for this route (only when a visual change is intended)',
+        },
       },
       required: [],
     },
@@ -395,15 +402,21 @@ export class ToolRegistry {
         if (typeText) {
           interactions.push({ type: 'type', selector: typeSelector, text: typeText.slice(0, 2000) })
         }
+        const updateBaseline = stringArg(args, 'baseline').trim() === 'update'
         const snapshot = await host.capturePreview({
           path: target,
           fullPage: stringArg(args, 'fullPage') === 'true',
           ...(interactions.length ? { interactions } : {}),
+          ...(updateBaseline ? { baseline: 'update' as const } : {}),
         })
         return {
           ok: true,
           output: formatPreviewSnapshot(snapshot),
           images: snapshot.screenshot ? [snapshot.screenshot] : undefined,
+          visual:
+            snapshot.visual?.status === 'changed'
+              ? { route: target, changedPercent: snapshot.visual.changedPercent }
+              : undefined,
         }
       }
 
@@ -826,6 +839,40 @@ export function formatPreviewSnapshot(snapshot: PreviewSnapshot): string {
   }
   if (snapshot.interactions?.length) {
     lines.push(`Interactions: ${snapshot.interactions.join('; ')}`)
+  }
+  if (snapshot.contrast?.length) {
+    lines.push(`Contrast problems (${snapshot.contrast.length}):`)
+    for (const note of snapshot.contrast.slice(0, 8)) lines.push(`- ${note}`)
+  }
+  if (snapshot.tapTargets?.length) {
+    lines.push(`Small tap targets (${snapshot.tapTargets.length}):`)
+    for (const note of snapshot.tapTargets.slice(0, 8)) lines.push(`- ${note}`)
+  }
+  if (snapshot.performance) {
+    const perf = snapshot.performance
+    const parts: string[] = []
+    if (perf.ttfbMs !== undefined) parts.push(`TTFB ${perf.ttfbMs} ms`)
+    if (perf.firstPaintMs !== undefined) parts.push(`first paint ${perf.firstPaintMs} ms`)
+    if (perf.lcpMs !== undefined) parts.push(`LCP ${perf.lcpMs} ms`)
+    if (perf.domContentLoadedMs !== undefined) parts.push(`DOMContentLoaded ${perf.domContentLoadedMs} ms`)
+    if (perf.loadMs !== undefined) parts.push(`load ${perf.loadMs} ms`)
+    if (perf.resources !== undefined) parts.push(`${perf.resources} request(s)`)
+    if (perf.transferKb !== undefined) parts.push(`${perf.transferKb} KB transferred`)
+    if (parts.length) lines.push(`Performance: ${parts.join(' · ')}`)
+  }
+  if (snapshot.visual && snapshot.visual.status !== 'same') {
+    const visual = snapshot.visual
+    const when = visual.baselineAt
+      ? `${new Date(visual.baselineAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+      : 'earlier'
+    if (visual.status === 'changed') {
+      lines.push(
+        `Visual change: ${visual.changedPercent.toFixed(1)}% of sampled pixels differ from the baseline captured ${when}. ` +
+          'Pass baseline:"update" only if the change is intended.',
+      )
+    } else {
+      lines.push(`Visual baseline ${visual.status}: screenshot stored at ${when}`)
+    }
   }
   if (snapshot.screenshotPath) {
     const size = snapshot.bytes ? ` (${Math.round(snapshot.bytes / 1024)} KB)` : ''

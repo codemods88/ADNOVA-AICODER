@@ -563,6 +563,48 @@ describe('asking the user', () => {
   })
 })
 
+describe('visual verification', () => {
+  test('marks the run unverified when a capture differs from its baseline', async () => {
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Check the pricing page',
+      workspace: root,
+      gateway: makeGateway([
+        {
+          toolCalls: [
+            {
+              id: 'vis1',
+              type: 'function',
+              function: { name: 'preview', arguments: JSON.stringify({ path: '/pricing' }) },
+            },
+          ],
+        },
+        { text: 'Checked the page' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: root }),
+      autoApprove: true,
+      capturePreview: async () => ({
+        url: 'http://127.0.0.1:9/pricing',
+        title: 'Pricing',
+        viewport: { width: 1280, height: 800 },
+        document: { width: 1280, height: 900 },
+        console: [],
+        failedRequests: [],
+        overflow: [],
+        brokenImages: [],
+        text: 'Plans',
+        visual: { status: 'changed', changedPercent: 9.9, baselineAt: 1 },
+      }),
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('success')
+    expect(result.verification.verified).toBe(false)
+    expect(result.verification.checks.some((check) => check.startsWith('visual:'))).toBe(true)
+    expect(result.summary).toContain('Visual changes against the stored baselines')
+  })
+})
+
 describe('vision previews', () => {
   const png = 'iVBORw0KGgoAAAANSUhEUg=='
   const snapshot = {

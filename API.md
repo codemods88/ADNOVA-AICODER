@@ -175,7 +175,11 @@ inference has no ceiling. It is returned by `/api/auth/me` and `/api/admin/overv
 
 Only registered preview ports are proxied; arbitrary URLs are never fetched on behalf of a client.
 The agent's `preview` tool accepts `click`, `selector` and `type` to reproduce interaction bugs before
-it captures and reads the console.
+it captures and reads the console, and `baseline: "update"` to replace the stored screenshot baseline
+for that route. Findings also include WCAG AA contrast failures, interactive elements below 24×24 px,
+navigation/paint timings, and the percentage of sampled pixels that differ from the route's baseline;
+a changed capture is added to the run's verification checks as `visual: <route>`, so the run is shown
+as unverified.
 
 Screenshots the agent captures with the `preview` tool are listed and served per project, and shown
 in the live preview panel:

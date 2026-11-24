@@ -25,6 +25,20 @@ export interface PageMetrics {
   /** Elements reaching outside the viewport, as short readable notes. */
   overflow: string[]
   brokenImages: string[]
+  /** Text elements failing the WCAG AA contrast ratio for their size. */
+  contrast: string[]
+  /** Interactive elements smaller than 24×24 CSS px. */
+  tapTargets: string[]
+  /** Navigation, paint and transfer timings. */
+  performance: {
+    ttfbMs?: number
+    domContentLoadedMs?: number
+    loadMs?: number
+    firstPaintMs?: number
+    lcpMs?: number
+    resources?: number
+    transferKb?: number
+  }
   text: string
 }
 
@@ -308,6 +322,71 @@ var imgs=document.images;
 for(i=0;i<imgs.length&&broken.length<8;i++){
   if(imgs[i].complete&&imgs[i].naturalWidth===0)broken.push(imgs[i].getAttribute('src')||'(inline image)');
 }
+function parseColor(c){
+  if(!c||c.indexOf('rgb')!==0)return null;
+  var open=c.indexOf('('),close=c.indexOf(')');
+  if(open<0||close<0)return null;
+  var parts=c.slice(open+1,close).split(',');
+  if(parts.length<3)return null;
+  var alpha=parts.length>3?parseFloat(parts[3]):1;
+  if(alpha===0)return null;
+  return [parseFloat(parts[0]),parseFloat(parts[1]),parseFloat(parts[2]),alpha];
+}
+function channel(v){v=v/255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4)}
+function luminance(c){return 0.2126*channel(c[0])+0.7152*channel(c[1])+0.0722*channel(c[2])}
+function backgroundOf(el){
+  while(el){
+    var bg=parseColor(getComputedStyle(el).backgroundColor);
+    if(bg&&bg[3]>0.05)return bg;
+    el=el.parentElement;
+  }
+  return [255,255,255,1];
+}
+var contrast=[],tap=[],perf={},st,fg,bg,ratio,size,weight,need,text,target,label;
+var nodes=document.querySelectorAll('body *');
+for(i=0;i<nodes.length&&contrast.length<8;i++){
+  el=nodes[i];
+  if(!el.firstChild||el.firstChild.nodeType!==3)continue;
+  text=(el.textContent||'').trim();
+  if(!text)continue;
+  st=getComputedStyle(el);
+  if(st.display==='none'||st.visibility==='hidden'||parseFloat(st.opacity)===0)continue;
+  fg=parseColor(st.color);
+  if(!fg)continue;
+  bg=backgroundOf(el);
+  ratio=(Math.max(luminance(fg),luminance(bg))+0.05)/(Math.min(luminance(fg),luminance(bg))+0.05);
+  size=parseFloat(st.fontSize);
+  weight=parseInt(st.fontWeight,10)||400;
+  need=(size>=24||(size>=18.66&&weight>=600))?3:4.5;
+  if(ratio<need-0.05){
+    contrast.push(el.tagName.toLowerCase()+' "'+text.slice(0,40)+'" '+ratio.toFixed(2)+':1 needs '+need+':1');
+  }
+}
+var targets=document.querySelectorAll('a,button,input,select,textarea,[role="button"],[onclick]');
+for(i=0;i<targets.length&&tap.length<8;i++){
+  el=targets[i];
+  r=el.getBoundingClientRect();
+  st=getComputedStyle(el);
+  if(!r.width||!r.height||st.display==='none'||st.visibility==='hidden')continue;
+  if(r.width<24||r.height<24){
+    label=(el.innerText||el.getAttribute('aria-label')||el.getAttribute('name')||'').trim().slice(0,30);
+    tap.push(el.tagName.toLowerCase()+(label?' "'+label+'"':'')+' '+Math.round(r.width)+'x'+Math.round(r.height)+'px');
+  }
+}
+var nav=performance.getEntriesByType('navigation')[0];
+if(nav){
+  perf.ttfbMs=Math.round(nav.responseStart);
+  perf.domContentLoadedMs=Math.round(nav.domContentLoadedEventEnd);
+  perf.loadMs=Math.round(nav.loadEventEnd||nav.duration);
+  perf.resources=performance.getEntriesByType('resource').length;
+  var transfer=0;
+  performance.getEntriesByType('resource').forEach(function(entry){transfer+=entry.transferSize||0});
+  perf.transferKb=Math.round(transfer/1024);
+}
+var fcp=performance.getEntriesByName('first-contentful-paint')[0];
+if(fcp)perf.firstPaintMs=Math.round(fcp.startTime);
+var lcp=performance.getEntriesByType('largest-contentful-paint');
+if(lcp.length)perf.lcpMs=Math.round(lcp[lcp.length-1].startTime);
 var doc=document.documentElement;
 return JSON.stringify({
   title:document.title,
@@ -316,9 +395,21 @@ return JSON.stringify({
   document:{width:Math.max(doc.scrollWidth,vw),height:Math.max(doc.scrollHeight,vh)},
   overflow:overflow,
   brokenImages:broken,
+  contrast:contrast,
+  tapTargets:tap,
+  performance:perf,
   text:(document.body?document.body.innerText:'').replace(/\\s+/g,' ').trim().slice(0,1500)
 });
 }catch(e){return JSON.stringify({error:String(e)})}})()`
+
+function numberFields<K extends string>(value: any, keys: K[]): Record<K, number | undefined> {
+  const out = {} as Record<K, number | undefined>
+  for (const key of keys) {
+    const number = Number(value?.[key])
+    out[key] = Number.isFinite(number) && number > 0 ? Math.round(number) : undefined
+  }
+  return out
+}
 
 function mapConsoleLevel(raw: string): ConsoleEntry['level'] {
   if (raw === 'error' || raw === 'assert') return 'error'
@@ -476,6 +567,17 @@ async function readMetrics(cdp: CdpClient, url: string, timeoutMs: number): Prom
     },
     overflow: Array.isArray(parsed?.overflow) ? parsed.overflow.slice(0, 8).map(String) : [],
     brokenImages: Array.isArray(parsed?.brokenImages) ? parsed.brokenImages.slice(0, 8).map(String) : [],
+    contrast: Array.isArray(parsed?.contrast) ? parsed.contrast.slice(0, 8).map(String) : [],
+    tapTargets: Array.isArray(parsed?.tapTargets) ? parsed.tapTargets.slice(0, 8).map(String) : [],
+    performance: numberFields(parsed?.performance, [
+      'ttfbMs',
+      'domContentLoadedMs',
+      'loadMs',
+      'firstPaintMs',
+      'lcpMs',
+      'resources',
+      'transferKb',
+    ]),
     text: String(parsed?.text ?? '').slice(0, 1500),
   }
 }

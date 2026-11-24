@@ -29,6 +29,7 @@ import {
 import { TerminalManager } from './terminal'
 import { capturePage } from './browser'
 import { ProjectSecrets } from './project-secrets'
+import { PreviewBaselines } from './baselines'
 import { RunReviews } from './review'
 import { ScreenshotStore } from './screenshots'
 
@@ -57,6 +58,7 @@ async function main() {
   const secrets = new ProjectSecrets(db, secretBox)
   const screenshots = new ScreenshotStore(join(config.dataDir, 'screenshots'))
   const reviews = new RunReviews(join(config.dataDir, 'reviews'))
+  const baselines = new PreviewBaselines(join(config.dataDir, 'baselines'))
   void reviews.prune()
   const projectSecrets = (projectId: string) => secrets.values(projectId)
   const workspaces = new WorkspaceManager(config.dataDir, {
@@ -411,7 +413,7 @@ async function main() {
       githubToken: userId ? integrations.githubToken(userId) : undefined,
       githubApiBase: config.githubApiBase,
       redact: (text) => secrets.redact(projectId, text),
-      capturePreview: async ({ path, fullPage, interactions }) => {
+      capturePreview: async ({ path, fullPage, interactions, baseline }) => {
         let state = previews.get(projectId)
         if (!state || state.status !== 'running') state = await previews.start(projectId)
         if (state.status !== 'running') {
@@ -425,6 +427,7 @@ async function main() {
         const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}`
         const capture = await capturePage(target, { fullPage, interactions })
         const saved = await screenshots.save(projectId, capture.png)
+        const visual = await baselines.compare(projectId, path, capture.png, baseline === 'update')
         return {
           url: capture.metrics.url || target,
           title: capture.metrics.title,
@@ -436,6 +439,14 @@ async function main() {
           console: capture.console,
           failedRequests: capture.failedRequests,
           interactions: capture.interactions,
+          contrast: capture.metrics.contrast,
+          tapTargets: capture.metrics.tapTargets,
+          performance: capture.metrics.performance,
+          visual: {
+            status: visual.status,
+            changedPercent: Math.round(visual.changedPercent * 10) / 10,
+            baselineAt: visual.baselineAt,
+          },
           screenshotPath: join(config.dataDir, 'screenshots', projectId, saved.name),
           screenshotUrl: `/api/projects/${projectId}/screenshots/${encodeURIComponent(saved.name)}`,
           // Attached to the conversation only when the run's model supports vision.

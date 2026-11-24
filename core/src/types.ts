@@ -115,6 +115,16 @@ export interface SavedArtifact {
 }
 
 /** What the agent learns about the rendered preview. */
+export interface PreviewPerformance {
+  ttfbMs?: number
+  domContentLoadedMs?: number
+  loadMs?: number
+  firstPaintMs?: number
+  lcpMs?: number
+  resources?: number
+  transferKb?: number
+}
+
 export type PreviewInteraction =
   | { type: 'click'; selector: string }
   | { type: 'type'; selector: string; text: string }
@@ -131,6 +141,18 @@ export interface PreviewSnapshot {
   screenshot?: ChatImage
   /** What was clicked or typed before the capture, as short notes. */
   interactions?: string[]
+  /** Text elements that fail a WCAG contrast check. */
+  contrast?: string[]
+  /** Interactive elements smaller than the 24×24 px target size. */
+  tapTargets?: string[]
+  /** Navigation and paint timings measured in the page. */
+  performance?: PreviewPerformance
+  /** Comparison with the stored screenshot baseline for this route. */
+  visual?: {
+    status: 'new' | 'updated' | 'same' | 'changed'
+    changedPercent: number
+    baselineAt?: number
+  }
   bytes?: number
   console: Array<{ level: 'error' | 'warning' | 'info' | 'debug'; text: string }>
   failedRequests: Array<{ url: string; status?: number; error?: string }>

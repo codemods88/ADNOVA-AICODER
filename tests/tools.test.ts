@@ -356,6 +356,37 @@ describe('preview capture tool', () => {
     expect(result.output).toContain('Uncaught TypeError: after submit')
   })
 
+  test('reports contrast, tap targets, performance and visual drift', async () => {
+    const result = await registry.execute(
+      call('preview', { path: '/pricing' }),
+      host({
+        capturePreview: async () => ({
+          url: 'http://127.0.0.1:9/pricing',
+          title: 'Pricing',
+          viewport: { width: 1280, height: 800 },
+          document: { width: 1280, height: 900 },
+          console: [],
+          failedRequests: [],
+          overflow: [],
+          brokenImages: [],
+          text: 'Plans',
+          contrast: ['span "£5" 2.10:1 needs 4.5:1'],
+          tapTargets: ['button "Buy" 18x18px'],
+          performance: { ttfbMs: 20, loadMs: 350, resources: 4, transferKb: 90 },
+          visual: { status: 'changed', changedPercent: 12.34, baselineAt: Date.UTC(2026, 0, 1) },
+        }),
+      }),
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('Contrast problems (1):')
+    expect(result.output).toContain('span "£5" 2.10:1 needs 4.5:1')
+    expect(result.output).toContain('Small tap targets (1):')
+    expect(result.output).toContain('button "Buy" 18x18px')
+    expect(result.output).toContain('Performance: TTFB 20 ms · load 350 ms · 4 request(s) · 90 KB transferred')
+    expect(result.output).toContain('Visual change: 12.3% of sampled pixels differ')
+    expect(result.visual).toEqual({ route: '/pricing', changedPercent: 12.34 })
+  })
+
   test('requires a selector when only type is given', async () => {
     const result = await registry.execute(
       call('preview', { type: 'hello' }),

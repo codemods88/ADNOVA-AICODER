@@ -21,7 +21,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | J | Secure project execution | **Partial** | Path confinement, command policy, approvals, env scrubbing, `prlimit` caps, secret-looking content refusal. Per-project secrets are encrypted at rest, injected into commands, the terminal and the preview, and redacted from command output, terminal streams, preview logs, artifacts and tool output. Docker sandbox mode is implemented but **not verified** (no Docker daemon). Local mode is not a security boundary against a determined host-level attacker. |
 | K | Git integration | **Complete** | Init/status/diff/log/branch/commit/revert through the UI and API; push deliberately excluded from the API and approval-gated at the agent level. |
 | L | Usage and cost tracking | **Complete** | Per-run token accounting, cost estimation, per-user/model/day summaries, spend cap enforcement, plan limits (per-plan daily token quota and model allow-list, enforced when a run starts), admin overview. |
-| M | Automated tests | **Complete** | 128 tests across 12 suites, all passing; includes a real-server HTTP suite, schema-migration tests, a preview WebSocket-upgrade test, and a preview-capture test against a scripted DevTools endpoint. |
+| M | Automated tests | **Complete** | 133 tests across 13 suites, all passing; includes a real-server HTTP suite, schema-migration tests, a preview WebSocket-upgrade test, and a preview-capture test against a scripted DevTools endpoint. |
 | N | Installation and deployment documentation | **Complete** | README, INSTALLATION, DEPLOYMENT, DEVELOPMENT, SECURITY, API, MODEL_PROVIDERS, TROUBLESHOOTING, CHANGELOG, CONTRIBUTING. |
 | O | No mandatory paid AI subscriptions | **Complete** | Local-first defaults, spend cap fixed at $0 until changed, no vendor account required. |
 
@@ -36,7 +36,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | 5. Agents | Twelve roles, orchestrator, approvals, progress, cancellation, file-conflict protection. |
 | 6. Web | Accounts, projects, browser IDE, terminal, isolated workspaces, previews, admin. |
 | 7. Business | Usage ledger, plans/subscriptions, ad campaign pipeline (disabled), privacy separation, admin dashboard. |
-| 8. Testing | Typecheck, 128 tests, production build, browser verification, security review pass. |
+| 8. Testing | Typecheck, 133 tests, production build, browser verification, security review pass. |
 | 9. Release | Docker files, systemd/proxy/Proxmox docs, backup script, changelog, remaining-blockers list. |
 
 ## Verified during this build
@@ -144,6 +144,7 @@ menus on Windows/macOS, and any interaction beyond registration, dashboard load 
   so reopening a project does not show it again (the persisted message still ends with the checks).
 - Redaction masks exact secret values only; a value a command re-encodes (base64, URL encoding) is
   not caught. Docker sandbox mode passes secrets as `docker run -e` arguments on the host.
+- Preview accessibility and performance findings are heuristics computed in the page: contrast uses the nearest non-transparent ancestor background (not gradients or images), tap targets use 24×24 px without WCAG's inline-text exceptions, and LCP is only present when the browser exposes a buffered entry. Screenshot baselines are one PNG per project route under the data dir, auto-created on first capture; any later visual change marks the run unverified (including intended ones until `baseline: "update"`), and the comparison samples a 64×64 grid with a 12/255 channel tolerance so small text or colour shifts can be missed.
 - Preview click/type replay and the element picker are only covered down to the tool and host boundary: CDP input dispatch and the picker's in-frame click handling have not been exercised against a real Chromium, and the picked capture is shown in the chat but is not attached to the model.
 - Change review is post-hoc: a run's edits land on disk while it works (so verification checks real files) and rejecting a hunk restores the checkpointed content afterwards, which can make the run's Verified badge stale. Checkpoints copy text files only (binary and files over 512 KB are skipped, dependencies/build output excluded, 2,000-file limit) and are pruned after 7 days. Restore is whole-tree: it also discards changes made by runs after the checkpointed one, and cannot remove binary or oversized files the run added.
 - Anthropic tool-result batching assumes one result per message.

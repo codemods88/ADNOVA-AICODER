@@ -236,6 +236,7 @@ export class AgentRun {
     const maxVerifyRounds = Math.max(1, this.options.verifyAttempts ?? 2)
     let verifyRounds = 0
     let verifiedChecks: VerifyCheck[] = []
+    const visualChanges: string[] = []
     let failedChecks: VerifyCheck[] = []
     let edited = false
     let verificationFailure: string | null = null
@@ -331,6 +332,11 @@ export class AgentRun {
           if (outcome.ok && ['write_file', 'replace_in_file', 'apply_patch', 'delete_file'].includes(call.function.name)) {
             edited = true
           }
+          if (outcome.visual) {
+            visualChanges.push(
+              `${outcome.visual.route} (${outcome.visual.changedPercent.toFixed(1)}% of sampled pixels)`,
+            )
+          }
           const output = (this.options.redact ? this.options.redact(outcome.output) : outcome.output).slice(
             0,
             12_000,
@@ -393,13 +399,24 @@ export class AgentRun {
       }
 
       const verification: VerificationSummary = {
-        verified: verifiedChecks.length > 0 && verifiedChecks.every((check) => check.ok),
-        checks: verifiedChecks.map((check) => check.plan.label),
+        verified:
+          verifiedChecks.length > 0 &&
+          verifiedChecks.every((check) => check.ok) &&
+          visualChanges.length === 0,
+        checks: [
+          ...verifiedChecks.map((check) => check.plan.label),
+          ...visualChanges.map((change) => `visual: ${change}`),
+        ],
       }
       if (verifiedChecks.length) {
         finalText = `${finalText || 'Completed'}\n\nVerified: ${verifiedChecks
           .map((check) => check.plan.command)
           .join(', ')} passed.`
+      }
+      if (visualChanges.length) {
+        finalText =
+          `${finalText || 'Completed'}\n\nVisual changes against the stored baselines: ` +
+          `${visualChanges.join(', ')}. Update a baseline only if the change is intended.`
       }
       this.status = 'success'
       this.completed = true
