@@ -2,17 +2,14 @@ name: AD NOVA CI
 
 on:
   push:
-    branches: [ad-nova-development]
-    paths: ['adnova/**', '.github/workflows/adnova-ci.yml']
+    branches: [main]
+    paths: ['**', '!docs/**']
   pull_request:
-    paths: ['adnova/**']
+    paths: ['**', '!docs/**']
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: adnova
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
