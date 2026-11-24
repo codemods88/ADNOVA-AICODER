@@ -1263,17 +1263,31 @@ export function createRoutes(app: App): Router {
   router.put('/api/admin/users/:id/budget', admin(async (ctx) => {
     const user = app.db.get<{ id: string }>('SELECT id FROM users WHERE id = ?', ctx.params.id)
     if (!user) throw new HttpError(404, 'User not found')
-    const body = await ctx.body<{ monthlyLimitUsd?: unknown }>()
-    let limit: number | null = null
-    if (body.monthlyLimitUsd !== null && body.monthlyLimitUsd !== undefined && body.monthlyLimitUsd !== '') {
-      const parsed = Number(body.monthlyLimitUsd)
-      if (!Number.isFinite(parsed) || parsed < 0) {
-        throw new HttpError(400, 'monthlyLimitUsd must be zero or a positive number')
-      }
-      limit = parsed > 0 ? Math.round(parsed * 100) / 100 : null
+    const body = await ctx.body<{ monthlyLimitUsd?: unknown; dailyLimitUsd?: unknown }>()
+    const hasMonthly = Object.prototype.hasOwnProperty.call(body, 'monthlyLimitUsd')
+    const hasDaily = Object.prototype.hasOwnProperty.call(body, 'dailyLimitUsd')
+    if (!hasMonthly && !hasDaily) {
+      throw new HttpError(400, 'Provide monthlyLimitUsd or dailyLimitUsd')
     }
-    app.usage.setBudget(ctx.params.id, limit, ctx.user.id)
-    app.audit(ctx.user.id, 'admin.budget_set', ctx.params.id, { monthlyLimitUsd: limit }, ctx.ip)
+    const parseLimit = (value: unknown, name: string): number | null => {
+      if (value === null || value === undefined || value === '') return null
+      const parsed = Number(value)
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new HttpError(400, `${name} must be zero or a positive number`)
+      }
+      return parsed > 0 ? Math.round(parsed * 100) / 100 : null
+    }
+    const limit = hasMonthly ? parseLimit(body.monthlyLimitUsd, 'monthlyLimitUsd') : undefined
+    const dailyLimit = hasDaily ? parseLimit(body.dailyLimitUsd, 'dailyLimitUsd') : undefined
+    if (limit !== undefined) app.usage.setBudget(ctx.params.id, limit, ctx.user.id)
+    if (dailyLimit !== undefined) app.usage.setDailyBudget(ctx.params.id, dailyLimit, ctx.user.id)
+    app.audit(
+      ctx.user.id,
+      'admin.budget_set',
+      ctx.params.id,
+      { ...(limit !== undefined ? { monthlyLimitUsd: limit } : {}), ...(dailyLimit !== undefined ? { dailyLimitUsd: dailyLimit } : {}) },
+      ctx.ip,
+    )
     return json({ ok: true, budget: app.usage.budgetFor(ctx.params.id) })
   }))
 

@@ -508,6 +508,14 @@ describe('administration', () => {
     ).find((u) => u.id === createdId)
     expect(budgetRow?.budget.limitUsd).toBe(12.5)
 
+    const daily = await admin.request(`/api/admin/users/${createdId}/budget`, {
+      method: 'PUT',
+      body: { dailyLimitUsd: 1 },
+    })
+    expect(daily.status).toBe(200)
+    expect(daily.body.budget.dailyLimitUsd).toBe(1)
+    expect(daily.body.budget.limitUsd).toBe(12.5)
+
     const reset = await admin.request(`/api/admin/users/${createdId}/budget/reset`, {
       method: 'POST',
       body: {},

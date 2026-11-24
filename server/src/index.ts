@@ -402,9 +402,14 @@ async function main() {
       budget: (() => {
         if (!userId) return undefined
         const budget = usage.budgetFor(userId)
-        return budget.limitUsd > 0
-          ? { limitUsd: budget.limitUsd, spentUsd: budget.spentUsd }
-          : undefined
+        if (budget.limitUsd <= 0 && budget.dailyLimitUsd <= 0) return undefined
+        return {
+          limitUsd: budget.limitUsd,
+          spentUsd: budget.spentUsd,
+          ...(budget.dailyLimitUsd > 0
+            ? { dailyLimitUsd: budget.dailyLimitUsd, dailySpentUsd: budget.spentTodayUsd }
+            : {}),
+        }
       })(),
       saveArtifact: async (draft) => {
         const valid = validateArtifact(draft)

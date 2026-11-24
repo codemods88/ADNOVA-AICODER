@@ -54,8 +54,13 @@ export interface AgentRunOptions {
   capturePreview?: PreviewCaptureHook
   /** Masks project secret values in tool output before it reaches the model. */
   redact?: (text: string) => string
-  /** Monthly USD allowance checked before every model call in this run. */
-  budget?: { limitUsd: number; spentUsd: number }
+  /** Monthly and daily USD allowances checked before every model call in this run. */
+  budget?: {
+    limitUsd: number
+    spentUsd: number
+    dailyLimitUsd?: number
+    dailySpentUsd?: number
+  }
 }
 
 export interface VerificationSummary {

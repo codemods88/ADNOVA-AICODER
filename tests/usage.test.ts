@@ -131,6 +131,65 @@ describe('per-user monthly budget', () => {
     expect(ledger.budgetFor('u3', NOW).level).toBe('exhausted')
   })
 
+  test('a daily burst limit stacks with the monthly cap and names the exhausted window', () => {
+    db.run(
+      "INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u4', 'u4@example.com', 'x', 'user', 'pro', ?)",
+      NOW,
+    )
+    const spend = (cost: number) =>
+      db.run(
+        `INSERT INTO usage_events (user_id, model_id, provider_id, prompt_tokens, completion_tokens, cost_usd, at)
+         VALUES ('u4', 'model', 'provider', 1, 1, ?, ?)`,
+        cost,
+        NOW,
+      )
+    ledger.setDailyBudget('u4', 5, 'admin')
+
+    spend(3)
+    const partial = ledger.budgetFor('u4', NOW)
+    expect(partial.dailyLimitUsd).toBe(5)
+    expect(partial.spentTodayUsd).toBe(3)
+    expect(partial.dailyRemainingUsd).toBe(2)
+    expect(partial.spentUsd).toBe(3)
+    expect(partial.remainingUsd).toBe(47)
+    expect(ledger.checkBudget('u4', NOW).ok).toBe(true)
+
+    // The daily window hits 100% while the monthly one is only at 10%.
+    spend(2)
+    const dailyBlocked = ledger.checkBudget('u4', NOW)
+    expect(dailyBlocked.ok).toBe(false)
+    if (!dailyBlocked.ok) {
+      expect(dailyBlocked.status).toBe(402)
+      expect(dailyBlocked.reason).toContain('Daily budget reached')
+      expect(dailyBlocked.reason).not.toContain('Monthly budget reached')
+    }
+
+    // The daily window is a UTC day: tomorrow the same spend no longer counts.
+    const tomorrow = ledger.budgetFor('u4', NOW + 24 * 60 * 60 * 1000)
+    expect(tomorrow.spentTodayUsd).toBe(0)
+    expect(tomorrow.dailyRemainingUsd).toBe(5)
+    expect(tomorrow.spentUsd).toBe(5)
+    expect(ledger.checkBudget('u4', NOW + 24 * 60 * 60 * 1000).ok).toBe(true)
+
+    // Both exhausted: the shorter window is named, and the daily limit survived
+    // the monthly override being set.
+    ledger.setBudget('u4', 5, 'admin')
+    const both = ledger.budgetFor('u4', NOW)
+    expect(both.limitUsd).toBe(5)
+    expect(both.dailyLimitUsd).toBe(5)
+    const bothBlocked = ledger.checkBudget('u4', NOW)
+    expect(bothBlocked.ok).toBe(false)
+    if (!bothBlocked.ok) expect(bothBlocked.reason).toContain('Daily budget reached')
+
+    ledger.setDailyBudget('u4', null, 'admin')
+    const monthlyOnly = ledger.checkBudget('u4', NOW)
+    expect(monthlyOnly.ok).toBe(false)
+    if (!monthlyOnly.ok) {
+      expect(monthlyOnly.reason).toContain('Monthly budget reached')
+      expect(monthlyOnly.reason).not.toContain('Daily budget')
+    }
+  })
+
   test('a user with no allotment anywhere is unlimited by the budget gate', () => {
     db.run("INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u2', 'u2@example.com', 'x', 'user', 'free', ?)", NOW)
     const budget = ledger.budgetFor('u2', NOW)

@@ -161,7 +161,7 @@ A connected GitHub token enables the agent's `github` tool (`list_issues`, `crea
 `spendUncapped: true` means a keyed provider is enabled while `ADNOVA_SPEND_LIMIT_USD` is 0, so paid
 inference has no ceiling. It is returned by `/api/auth/me` and `/api/admin/overview`.
 
-`GET /api/usage` → `{ summary: { promptTokens, completionTokens, totalTokens, costUsd, runs, byModel, byDay, dailyTokenLimit, tokensToday }, budget: { limitUsd, source, periodStart, resetsAt, spentUsd, remainingUsd, usedPercent, level, projectedMonthEndUsd }, spendLimitUsd, spentUsd }`. `level` is `ok`, `warn` (80%), `critical` (95%) or `exhausted` (100%).
+`GET /api/usage` → `{ summary: { promptTokens, completionTokens, totalTokens, costUsd, runs, byModel, byDay, dailyTokenLimit, tokensToday }, budget: { limitUsd, source, periodStart, resetsAt, spentUsd, remainingUsd, usedPercent, level, projectedMonthEndUsd, dailyLimitUsd, spentTodayUsd, dailyRemainingUsd }, spendLimitUsd, spentUsd }`. `level` is `ok`, `warn` (80%), `critical` (95%) or `exhausted` (100%).
 
 ## Budgets
 
@@ -172,10 +172,15 @@ the message names the limit and reset date; a run that already started is allowe
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| PUT | `/api/admin/users/:id/budget` | `{ monthlyLimitUsd }` — positive sets an override, `null`/`0` clears it to inherit the plan |
+| PUT | `/api/admin/users/:id/budget` | `{ monthlyLimitUsd?, dailyLimitUsd? }` — positive sets that limit, `null`/`0` clears it; fields not sent are left alone |
 | POST | `/api/admin/users/:id/budget/reset` | Starts a fresh spending window without changing the limit |
 
-Both are admin-only and written to the audit log as `admin.budget_set` / `admin.budget_reset`.
+An optional daily burst limit (`dailyLimitUsd`) stacks on top of the monthly cap: it sums spend since
+00:00 UTC and blocks the run whichever window is exhausted first, naming it in the message (the
+daily one when both are). Setting a monthly override leaves the daily limit in place.
+
+Both are admin-only and written to the audit log as `admin.budget_set` / `admin.budget_reset`; a reset
+starts a fresh monthly window and does not touch the daily one.
 
 `GET /api/admin/overview` also returns `usage.topSpenders` for the current UTC month: the five highest
 accounts as `{ userId, email, costUsd, budgetLimitUsd, usedPercent }`.

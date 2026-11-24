@@ -95,6 +95,11 @@ CREATE TABLE IF NOT EXISTS user_budgets (
 );
 `),
   },
+  {
+    version: 4,
+    name: 'daily budget burst limits',
+    up: (db) => db.exec('ALTER TABLE user_budgets ADD COLUMN daily_limit_usd REAL;'),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version

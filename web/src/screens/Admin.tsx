@@ -32,6 +32,9 @@ interface UserBudget {
   spentUsd: number
   remainingUsd: number
   resetsAt: number
+  dailyLimitUsd: number
+  spentTodayUsd: number
+  dailyRemainingUsd: number
 }
 
 interface UserRow {
@@ -146,6 +149,25 @@ export function AdminScreen({
       notify('Budget updated')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not update the budget', 'err')
+    }
+  }
+
+  const setDailyBudget = async (user: UserRow) => {
+    const answer = window.prompt(
+      `Daily burst limit in USD for ${user.email}. Leave blank or 0 for none.`,
+      user.budget.dailyLimitUsd > 0 ? String(user.budget.dailyLimitUsd) : '',
+    )
+    if (answer === null) return
+    const value = answer.trim()
+    try {
+      await api(`/api/admin/users/${user.id}/budget`, {
+        method: 'PUT',
+        body: { dailyLimitUsd: value === '' ? null : Number(value) },
+      })
+      await load()
+      notify('Daily limit updated')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update the daily limit', 'err')
     }
   }
 
@@ -386,8 +408,14 @@ export function AdminScreen({
                         ) : (
                           <span className="dim">none</span>
                         )}
-                        <div className="row" style={{ gap: 4, marginTop: 4 }}>
+                        {user.budget.dailyLimitUsd > 0 && (
+                          <div className="dim mono" style={{ fontSize: 11 }}>
+                            daily {formatMoney(user.budget.spentTodayUsd)} / {formatMoney(user.budget.dailyLimitUsd)}
+                          </div>
+                        )}
+                        <div className="row" style={{ gap: 4, marginTop: 4, flexWrap: 'wrap' }}>
                           <button className="btn btn-sm" onClick={() => void setBudget(user)}>Set</button>
+                          <button className="btn btn-sm btn-ghost" onClick={() => void setDailyBudget(user)}>Daily</button>
                           <button
                             className="btn btn-sm btn-ghost"
                             disabled={!user.budget.limitUsd}

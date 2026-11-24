@@ -37,6 +37,10 @@ export interface UserBudget {
   level: 'ok' | 'warn' | 'critical' | 'exhausted'
   /** Spend extrapolated to the end of the window at the current burn rate. */
   projectedMonthEndUsd: number
+  /** Optional daily burst limit that stacks with the monthly cap; 0 means none. */
+  dailyLimitUsd: number
+  spentTodayUsd: number
+  dailyRemainingUsd: number
 }
 
 const FALLBACK_PLAN: PlanLimits = {
@@ -204,10 +208,11 @@ export class UsageLedger {
    */
   budgetFor(userId: string, now = Date.now()): UserBudget {
     const plan = this.planFor(userId)
-    const row = this.db.get<{ monthly_limit_usd: number | null; period_start: number | null }>(
-      'SELECT monthly_limit_usd, period_start FROM user_budgets WHERE user_id = ?',
-      userId,
-    )
+    const row = this.db.get<{
+      monthly_limit_usd: number | null
+      daily_limit_usd: number | null
+      period_start: number | null
+    }>('SELECT monthly_limit_usd, daily_limit_usd, period_start FROM user_budgets WHERE user_id = ?', userId)
     const override = row?.monthly_limit_usd == null ? 0 : Number(row.monthly_limit_usd)
     const limitUsd =
       override > 0 ? override : plan.monthlyBudgetUsd > 0 ? plan.monthlyBudgetUsd : 0
@@ -217,6 +222,10 @@ export class UsageLedger {
     const anchor = Number(row?.period_start ?? 0)
     const periodStart = anchor > monthStart ? anchor : monthStart
     const spentUsd = this.spentBetween(userId, periodStart)
+    const nowDate = new Date(now)
+    const dayStart = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate())
+    const spentTodayUsd = this.spentBetween(userId, dayStart)
+    const dailyLimitUsd = Number(row?.daily_limit_usd ?? 0)
     const resetsAt = utcNextMonthStart(now)
     const windowMs = resetsAt - monthStart
     const elapsed = Math.min(Math.max(now - periodStart, 0), windowMs)
@@ -243,6 +252,9 @@ export class UsageLedger {
       level,
       projectedMonthEndUsd:
         fraction > 0 ? Math.round((spentUsd / fraction) * 100) / 100 : spentUsd,
+      dailyLimitUsd,
+      spentTodayUsd,
+      dailyRemainingUsd: dailyLimitUsd > 0 ? Math.max(0, dailyLimitUsd - spentTodayUsd) : 0,
     }
   }
 
@@ -251,6 +263,16 @@ export class UsageLedger {
     now = Date.now(),
   ): { ok: true; budget: UserBudget } | { ok: false; status: number; reason: string } {
     const budget = this.budgetFor(userId, now)
+    // The shorter window is reported first when both are exhausted.
+    if (budget.dailyLimitUsd > 0 && budget.dailyRemainingUsd <= 0) {
+      return {
+        ok: false,
+        status: 402,
+        reason:
+          `Daily budget reached: $${budget.spentTodayUsd.toFixed(2)} of $${budget.dailyLimitUsd.toFixed(2)} used today (UTC). ` +
+          'It resets at midnight UTC; an administrator can raise the daily burst limit under Admin → Users.',
+      }
+    }
     if (budget.limitUsd > 0 && budget.remainingUsd <= 0) {
       const resets = new Date(budget.resetsAt).toISOString().slice(0, 10)
       return {
@@ -266,20 +288,32 @@ export class UsageLedger {
 
   /** null or 0 clears the override so the user inherits the plan allotment. */
   setBudget(userId: string, limitUsd: number | null, adminId: string): void {
-    if (limitUsd === null || limitUsd <= 0) {
-      this.db.run('DELETE FROM user_budgets WHERE user_id = ?', userId)
-      return
-    }
     this.db.run(
-      `INSERT INTO user_budgets (user_id, monthly_limit_usd, period_start, updated_at, updated_by)
-       VALUES (?, ?, NULL, ?, ?)
+      `INSERT INTO user_budgets (user_id, monthly_limit_usd, daily_limit_usd, period_start, updated_at, updated_by)
+       VALUES (?, ?, NULL, NULL, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
          monthly_limit_usd = excluded.monthly_limit_usd,
          period_start = NULL,
          updated_at = excluded.updated_at,
          updated_by = excluded.updated_by`,
       userId,
-      limitUsd,
+      limitUsd !== null && limitUsd > 0 ? limitUsd : null,
+      Date.now(),
+      adminId,
+    )
+  }
+
+  /** null or 0 removes the daily burst limit; the monthly override is untouched. */
+  setDailyBudget(userId: string, limitUsd: number | null, adminId: string): void {
+    this.db.run(
+      `INSERT INTO user_budgets (user_id, monthly_limit_usd, daily_limit_usd, period_start, updated_at, updated_by)
+       VALUES (?, NULL, ?, NULL, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         daily_limit_usd = excluded.daily_limit_usd,
+         updated_at = excluded.updated_at,
+         updated_by = excluded.updated_by`,
+      userId,
+      limitUsd !== null && limitUsd > 0 ? limitUsd : null,
       Date.now(),
       adminId,
     )
