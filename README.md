@@ -17,14 +17,18 @@ subscription or API spend**.
 | --- | --- |
 | Web IDE (projects, file tree, Monaco editor, tabs, diff, search) | Working |
 | Integrated terminal (real PTY shell inside the workspace) | Working |
-| Agent run loop with streaming output and tool calls | Working |
+| Agent run loop with streaming output and 12 tools (files, patches, search, commands, git, preview capture, artifacts, GitHub) | Working |
 | Manager + 11 specialist agent roles (12 total) | Working |
 | Local model gateway (Ollama, OpenAI-compatible, Anthropic, deterministic test provider) | Working |
-| Token accounting, cost estimation, hard spending cap (default $0) | Working |
-| Live preview: starts the project's dev server, proxies it on an isolated loopback port | Working — static sites and real dev servers (Vite 5 verified end to end) |
+| Token accounting, cost estimation, spending cap (0 = uncapped once a provider has a key; 0 with no key blocks paid models) | Working |
+| Live preview: starts the project's dev server and proxies it on an isolated loopback port, forwarding HTTP and dev-server WebSocket upgrades | Working — static sites and real dev servers (Vite 5 verified end to end); HMR socket forwarding tested with an echo server |
 | Git: init, status, diff, log, branch, commit, revert | Working |
 | Accounts, sessions, API tokens, roles, admin user management, audit log, rate limiting, CSRF | Working |
 | Artifacts: agent-written documents and tables with a viewer, download and delete | Working |
+| Automatic verification: the project's typecheck, test and build checks run after edits, with a Verified/Unverified badge on the run | Working |
+| Project secrets: encrypted per-project values injected into agent commands, the terminal and the preview, redacted from logs and tool output | Working |
+| Schema migrations: forward-only, versioned with `PRAGMA user_version` | Working |
+| Plan limits: per-plan daily token quota and model allow-list enforced when a run starts | Working |
 | Integrations: per-user GitHub token (verified, encrypted) with agent issue/PR tools | Working |
 | Approval gates for destructive commands and overwrites | Working |
 | Usage dashboard, plan/subscription tables, advertising infrastructure (disabled by default) | Working |
@@ -80,14 +84,17 @@ The CLI uses the same HTTP API and permission model as the web and desktop clien
    Write-capable agents are serialised; read-only agents may run in parallel.
 4. Every tool call and result is streamed to the UI and persisted, so you can see exactly what
    happened and what it cost.
-5. After a batch of edits the run executes the project's own `typecheck`, `test` or `build` script
-   and feeds failures back to the model; the run only reports success once that check passes.
+5. After a batch of edits the run executes every check the project declares — `typecheck`, then
+   `test`, then `build` — and feeds failures back to the model. The run only reports success once
+   they all pass, and the agent panel shows a Verified or Unverified badge for the run.
 6. Risky actions (file deletion, overwrites, `git push`, `rm -rf`, SQL drops, deployments) pause
    the run until you approve them.
 
 ## Safety defaults
 
-- Provider keys are encrypted at rest with AES-256-GCM.
+- Provider keys and project secrets are encrypted at rest with AES-256-GCM. Project secrets are
+  injected as environment variables and replaced with `***` in command output, terminal streams,
+  preview logs, artifacts and model-visible tool output.
 - Command execution is confined to the project workspace, with a scrubbed environment and
   `prlimit` caps; a Docker sandbox mode is available for multi-tenant deployments.
 - Path traversal, secret-looking file content and host-damaging commands are refused.
