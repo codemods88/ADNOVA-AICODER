@@ -23,6 +23,11 @@ export interface ApprovalView {
   args: Record<string, unknown>
 }
 
+export interface RunVerification {
+  verified: boolean
+  checks: string[]
+}
+
 export interface TaskView {
   id: string
   role: string
@@ -38,6 +43,7 @@ export function ChatPanel({
   messages,
   streaming,
   status,
+  verification,
   tasks,
   activity,
   approvals,
@@ -55,6 +61,7 @@ export function ChatPanel({
   messages: ChatMessageView[]
   streaming: string
   status: 'idle' | 'planning' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled'
+  verification: RunVerification | null
   tasks: TaskView[]
   activity: ActivityView[]
   approvals: ApprovalView[]
@@ -105,6 +112,18 @@ export function ChatPanel({
             <span className={`badge ${status === 'failed' ? 'badge-err' : status === 'running' ? 'badge-accent' : status === 'success' ? 'badge-ok' : ''}`}>
               {statusLabel}
             </span>
+            {verification && (status === 'success' || status === 'failed' || status === 'cancelled') && (
+              <span
+                className={`badge ${verification.verified ? 'badge-ok' : 'badge-warn'}`}
+                title={
+                  verification.checks.length
+                    ? `Project checks: ${verification.checks.join(', ')}`
+                    : 'No project typecheck, test or build check ran for this run'
+                }
+              >
+                {verification.verified ? 'Verified' : 'Unverified'}
+              </span>
+            )}
             {(status === 'running' || status === 'planning') && (
               <>
                 <button className="icon-btn" onClick={onPause} title="Pause agent" aria-label="Pause agent">

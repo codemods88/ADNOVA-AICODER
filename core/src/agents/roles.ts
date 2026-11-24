@@ -191,7 +191,15 @@ export type AgentEvent = AgentEventBase &
     | { type: 'usage'; usage: TokenUsage; costUsd: number; modelId: string }
     | { type: 'task_started'; taskId: string; role: AgentRole; title: string }
     | { type: 'task_finished'; taskId: string; role: AgentRole; status: 'success' | 'failed' | 'cancelled'; summary: string }
-    | { type: 'run_finished'; status: 'success' | 'failed' | 'cancelled'; summary: string }
+    | {
+        type: 'run_finished'
+        status: 'success' | 'failed' | 'cancelled'
+        summary: string
+        /** Whether the project's typecheck/test/build checks ran and passed. */
+        verified?: boolean
+        /** Labels of the checks that ran. */
+        checks?: string[]
+      }
     | { type: 'error'; message: string; fatal: boolean }
   )
 

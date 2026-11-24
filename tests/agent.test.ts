@@ -11,6 +11,7 @@ import {
   ModelGateway,
   defaultModelsFor,
   detectVerifyCommand,
+  detectVerifyCommands,
   type AgentEvent,
 } from '@adnova/core'
 
@@ -370,6 +371,92 @@ describe('automatic verification', () => {
     const finished = events.filter((event) => event.type === 'run_finished')
     expect(finished).toHaveLength(1)
     expect((finished[0] as { status: string }).status).toBe('failed')
+  })
+
+  test('runs every declared check and marks the run verified', async () => {
+    const dir = await makeProject('verify-multi')
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name: 'multi',
+        scripts: { typecheck: 'node check.js', test: 'node check.js', build: 'node check.js' },
+      }),
+    )
+    expect(detectVerifyCommands(dir).map((plan) => plan.label)).toEqual(['typecheck', 'test', 'build'])
+
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Add fixed.txt',
+      workspace: dir,
+      gateway: makeGateway([
+        { toolCalls: [writeCall('m1', 'fixed.txt', 'done\n')] },
+        { text: 'Added fixed.txt' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: dir, env: { PATH: process.env.PATH ?? '' } }),
+      bus,
+      autoApprove: true,
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('success')
+    expect(result.verification).toEqual({ verified: true, checks: ['typecheck', 'test', 'build'] })
+    expect(result.summary).toContain('Verified: bun run typecheck, bun run test, bun run build passed.')
+
+    const checks = events.filter((event) => event.type === 'tool_result' && event.name === 'verify_project')
+    expect(checks.map((event) => (event as { ok: boolean }).ok)).toEqual([true, true, true])
+    const finished = events.find((event) => event.type === 'run_finished') as {
+      verified?: boolean
+      checks?: string[]
+    }
+    expect(finished.verified).toBe(true)
+    expect(finished.checks).toEqual(['typecheck', 'test', 'build'])
+  })
+
+  test('runs each check in order and names the one that failed', async () => {
+    const dir = await makeProject('verify-partial')
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'partial', scripts: { typecheck: 'node ok.js', test: 'node fail.js' } }),
+    )
+    await writeFile(join(dir, 'ok.js'), "console.log('typecheck ok')\n")
+    await writeFile(join(dir, 'fail.js'), "console.error('unit test failed'); process.exit(1)\n")
+
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Add fixed.txt',
+      workspace: dir,
+      gateway: makeGateway([
+        { toolCalls: [writeCall('p1', 'fixed.txt', 'done\n')] },
+        { text: 'Added fixed.txt' },
+        { text: 'Still broken' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: dir, env: { PATH: process.env.PATH ?? '' } }),
+      bus,
+      autoApprove: true,
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('failed')
+    expect(result.summary).toContain('Verification failed (bun run test)')
+    expect(result.summary).toContain('unit test failed')
+    expect(result.verification).toEqual({ verified: false, checks: ['test'] })
+
+    const firstRound = events.filter(
+      (event) =>
+        event.type === 'tool_result' &&
+        event.name === 'verify_project' &&
+        event.callId.startsWith('verify_1_'),
+    ) as Array<{ ok: boolean; callId: string }>
+    expect(firstRound.map((event) => event.callId)).toEqual(['verify_1_typecheck', 'verify_1_test'])
+    expect(firstRound.map((event) => event.ok)).toEqual([true, false])
   })
 
   test('skips verification when the run made no edits', async () => {

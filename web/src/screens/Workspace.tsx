@@ -13,7 +13,14 @@ import { CodeEditor } from '../components/Editor'
 import { TerminalView } from '../components/TerminalView'
 import { ChatIcon, CloseIcon, EyeIcon, FilesIcon, MenuIcon, TerminalIcon, CodeIcon } from '../components/Icons'
 import { Explorer } from '../panels/Explorer'
-import { ChatPanel, type ActivityView, type ApprovalView, type ChatMessageView, type TaskView } from '../panels/ChatPanel'
+import {
+  ChatPanel,
+  type ActivityView,
+  type ApprovalView,
+  type ChatMessageView,
+  type RunVerification,
+  type TaskView,
+} from '../panels/ChatPanel'
 import { PreviewPanel } from '../panels/PreviewPanel'
 import { ArtifactsPanel } from '../panels/ArtifactsPanel'
 import { SecretsPanel } from '../panels/SecretsPanel'
@@ -64,6 +71,7 @@ export function WorkspaceScreen({
   const [output, setOutput] = useState<string[]>([])
   const [runId, setRunId] = useState<string | null>(null)
   const [status, setStatus] = useState<'idle' | 'planning' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled'>('idle')
+  const [verification, setVerification] = useState<RunVerification | null>(null)
   const [usage, setUsage] = useState({ tokens: 0, costUsd: 0 })
   const streamCloseRef = useRef<(() => void) | null>(null)
 
@@ -196,6 +204,14 @@ export function WorkspaceScreen({
         setApprovals([])
         setRefreshToken((value) => value + 1)
         setPreviewSignal((value) => value + 1)
+        const checks = Array.isArray(event.checks) ? event.checks.map(String) : []
+        setVerification({ verified: event.verified === true, checks })
+        addActivity(
+          event.verified === true ? 'info' : 'error',
+          checks.length
+            ? `Verification: ${checks.join(', ')} ${event.verified === true ? 'passed' : 'did not pass'}`
+            : 'Verification: no typecheck, test or build check ran',
+        )
         addActivity('info', `Run ${String(event.status)}`)
         streamCloseRef.current?.()
         streamCloseRef.current = null
@@ -213,6 +229,7 @@ export function WorkspaceScreen({
     setActivity([])
     setTasks([])
     setUsage({ tokens: 0, costUsd: 0 })
+    setVerification(null)
     setStatus('planning')
     try {
       const data = await api<{ runId: string }>(`/api/projects/${project.id}/chat`, {
@@ -480,6 +497,7 @@ export function WorkspaceScreen({
           messages={messages}
           streaming={streaming}
           status={status}
+          verification={verification}
           tasks={tasks}
           activity={activity}
           approvals={approvals}

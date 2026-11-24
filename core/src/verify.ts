@@ -2,45 +2,56 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CommandRunner } from './runner'
 
-/** The project's own check: the strongest script it declares. */
+/** One project check, e.g. `bun run test`. */
 export interface VerifyPlan {
   command: string
   /** Script name, e.g. "typecheck". */
   label: string
 }
 
-export interface VerifyOutcome {
+export interface VerifyCheck {
   plan: VerifyPlan
   ok: boolean
   exitCode: number
   output: string
 }
 
-const SCRIPT_ORDER = ['typecheck', 'test', 'build'] as const
-const MAX_VERIFY_OUTPUT = 6000
+export interface VerifyOutcome {
+  checks: VerifyCheck[]
+  /** True only when every check passed. */
+  ok: boolean
+  /** Combined per-check report for the model and the UI. */
+  output: string
+}
 
-/**
- * Picks one verification command from package.json. Typecheck is preferred
- * (fast feedback), then tests, then a build. Returns null when the project has
- * no such script, so verification is simply skipped.
- */
-export function detectVerifyCommand(workspace: string): VerifyPlan | null {
+const SCRIPT_ORDER = ['typecheck', 'test', 'build'] as const
+const MAX_CHECK_OUTPUT = 5000
+const MAX_TOTAL_OUTPUT = 12_000
+
+function scriptsOf(workspace: string): Record<string, unknown> {
   const packagePath = join(workspace, 'package.json')
-  if (!existsSync(packagePath)) return null
-  let scripts: Record<string, unknown>
+  if (!existsSync(packagePath)) return {}
   try {
     const parsed = JSON.parse(readFileSync(packagePath, 'utf8')) as { scripts?: unknown }
-    scripts = parsed.scripts && typeof parsed.scripts === 'object'
+    return parsed.scripts && typeof parsed.scripts === 'object'
       ? (parsed.scripts as Record<string, unknown>)
       : {}
   } catch {
-    return null
+    return {}
   }
-  const script = SCRIPT_ORDER.find(
+}
+
+/**
+ * Every check the project declares, strongest first: typecheck, then tests,
+ * then a build. Returns an empty list when the project declares none, so
+ * verification is simply skipped.
+ */
+export function detectVerifyCommands(workspace: string): VerifyPlan[] {
+  const scripts = scriptsOf(workspace)
+  const manager = packageManager(workspace)
+  return SCRIPT_ORDER.filter(
     (name) => typeof scripts[name] === 'string' && String(scripts[name]).trim().length > 0,
-  )
-  if (!script) return null
-  return { command: `${packageManager(workspace)} run ${script}`, label: script }
+  ).map((name) => ({ command: `${manager} run ${name}`, label: name }))
 }
 
 function packageManager(workspace: string): string {
@@ -50,24 +61,54 @@ function packageManager(workspace: string): string {
   return 'bun'
 }
 
+/** The strongest single check, for callers that only need one command. */
+export function detectVerifyCommand(workspace: string): VerifyPlan | null {
+  return detectVerifyCommands(workspace)[0] ?? null
+}
+
+export function formatVerifyReport(checks: VerifyCheck[]): string {
+  return checks
+    .map((check) => {
+      const status = check.ok ? 'passed' : `failed (exit ${check.exitCode})`
+      return `${check.plan.label} (${check.plan.command}): ${status}${check.output ? `\n${check.output}` : ''}`
+    })
+    .join('\n\n')
+    .slice(0, MAX_TOTAL_OUTPUT)
+}
+
+/**
+ * Runs each declared check in order. Every check runs even when one fails, so
+ * the report names all the broken checks at once. `onCheck` fires as each one
+ * finishes, letting the caller stream progress.
+ */
 export async function runVerification(
   runner: CommandRunner,
   workspace: string,
   signal?: AbortSignal,
   timeoutMs = 180_000,
+  onCheck?: (check: VerifyCheck) => void,
 ): Promise<VerifyOutcome | null> {
-  const plan = detectVerifyCommand(workspace)
-  if (!plan) return null
-  const result = await runner.run(plan.command, {
-    cwd: workspace,
-    timeoutMs,
-    signal,
-    env: { CI: '1', TERM: 'dumb', NO_COLOR: '1', FORCE_COLOR: '0' },
-  })
-  const output = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join('\n')
-  const trimmed =
-    output.length > MAX_VERIFY_OUTPUT
-      ? `${output.slice(0, MAX_VERIFY_OUTPUT)}\n[output truncated]`
-      : output
-  return { plan, ok: result.exitCode === 0 && !result.timedOut, exitCode: result.exitCode, output: trimmed }
+  const plans = detectVerifyCommands(workspace)
+  if (!plans.length) return null
+  const checks: VerifyCheck[] = []
+  for (const plan of plans) {
+    const result = await runner.run(plan.command, {
+      cwd: workspace,
+      timeoutMs,
+      signal,
+      env: { CI: '1', TERM: 'dumb', NO_COLOR: '1', FORCE_COLOR: '0' },
+    })
+    const raw = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join('\n')
+    const output =
+      raw.length > MAX_CHECK_OUTPUT ? `${raw.slice(0, MAX_CHECK_OUTPUT)}\n[output truncated]` : raw
+    const check: VerifyCheck = {
+      plan,
+      ok: result.exitCode === 0 && !result.timedOut,
+      exitCode: result.exitCode,
+      output,
+    }
+    checks.push(check)
+    onCheck?.(check)
+  }
+  return { checks, ok: checks.every((check) => check.ok), output: formatVerifyReport(checks) }
 }

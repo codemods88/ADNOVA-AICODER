@@ -13,8 +13,8 @@ import type { PreviewCaptureHook, ToolRequest } from '../tools'
 import { EventBus, roleDescriptor } from './roles'
 import type { AgentEvent, AgentRole } from './roles'
 import { EMPTY_USAGE, addUsage } from '../pricing'
-import { detectVerifyCommand, runVerification } from '../verify'
-import type { VerifyOutcome, VerifyPlan } from '../verify'
+import { detectVerifyCommands, runVerification } from '../verify'
+import type { VerifyCheck, VerifyOutcome } from '../verify'
 import { randomUUID } from 'node:crypto'
 
 export interface AgentRunOptions {
@@ -56,6 +56,12 @@ export interface AgentRunOptions {
   redact?: (text: string) => string
 }
 
+export interface VerificationSummary {
+  verified: boolean
+  /** Labels of the checks that ran, e.g. ["typecheck", "test"]. */
+  checks: string[]
+}
+
 export interface RunResult {
   runId: string
   status: 'success' | 'failed' | 'cancelled'
@@ -64,6 +70,7 @@ export interface RunResult {
   costUsd: number
   modelId: string
   messages: ChatMessage[]
+  verification: VerificationSummary
 }
 
 /**
@@ -153,27 +160,27 @@ export class AgentRun {
     return new Promise<boolean>((resolve) => this.pendingApprovals.set(request.callId, resolve))
   }
 
-  /** Runs the project's check and reports it like a tool call. */
-  private async verifyProject(
-    plan: VerifyPlan,
-    round: number,
-    signal?: AbortSignal,
-  ): Promise<VerifyOutcome | null> {
-    const callId = `verify_${round}`
-    this.emit({ type: 'tool_call', callId, name: 'verify_project', args: { command: plan.command } })
+  /** Runs every project check in turn, reporting each like a tool call. */
+  private async verifyProject(round: number, signal?: AbortSignal): Promise<VerifyOutcome | null> {
     const started = Date.now()
-    const outcome = await runVerification(this.options.runner, this.options.workspace, signal)
-    this.emit({
-      type: 'tool_result',
-      callId,
-      name: 'verify_project',
-      ok: Boolean(outcome?.ok),
-      output: outcome
-        ? `${outcome.ok ? 'passed' : 'failed'} (exit ${outcome.exitCode})\n${outcome.output}`.trim()
-        : 'No typecheck, test or build script found.',
-      durationMs: Date.now() - started,
-    })
-    return outcome
+    return runVerification(
+      this.options.runner,
+      this.options.workspace,
+      signal,
+      180_000,
+      (check: VerifyCheck) => {
+        const callId = `verify_${round}_${check.plan.label}`
+        this.emit({ type: 'tool_call', callId, name: 'verify_project', args: { command: check.plan.command } })
+        this.emit({
+          type: 'tool_result',
+          callId,
+          name: 'verify_project',
+          ok: check.ok,
+          output: `${check.ok ? 'passed' : 'failed'} (exit ${check.exitCode})\n${check.output}`.trim(),
+          durationMs: Date.now() - started,
+        })
+      },
+    )
   }
 
   async run(): Promise<RunResult> {
@@ -198,7 +205,8 @@ export class AgentRun {
     let finalText = ''
     const maxVerifyRounds = Math.max(1, this.options.verifyAttempts ?? 2)
     let verifyRounds = 0
-    let verifiedPlan: VerifyPlan | null = null
+    let verifiedChecks: VerifyCheck[] = []
+    let failedChecks: VerifyCheck[] = []
     let edited = false
     let verificationFailure: string | null = null
     this.status = 'running'
@@ -241,25 +249,27 @@ export class AgentRun {
         if (calls.length === 0) {
           finalText = text.trim()
           // Re-detected each round so a project the agent just scaffolded is checked too.
-          const plan =
-            this.options.verify === false ? null : detectVerifyCommand(this.options.workspace)
-          if (plan && edited && verifyRounds < maxVerifyRounds) {
-            verifiedPlan = plan
+          const plans =
+            this.options.verify === false ? [] : detectVerifyCommands(this.options.workspace)
+          if (plans.length && edited && verifyRounds < maxVerifyRounds) {
             verifyRounds += 1
-            const outcome = await this.verifyProject(plan, verifyRounds, signal)
+            const outcome = await this.verifyProject(verifyRounds, signal)
             if (outcome && !outcome.ok) {
+              const failed = outcome.checks.filter((check) => !check.ok)
               if (verifyRounds >= maxVerifyRounds) {
-                verificationFailure = outcome.output || `exit ${outcome.exitCode}`
+                failedChecks = failed
+                verificationFailure = outcome.output || `exit ${failed[0]?.exitCode ?? 1}`
                 break
               }
               messages.push({
                 role: 'user',
                 content:
-                  `The project's ${plan.label} command failed. Fix the cause, then finish again.\n\n` +
-                  `Command: ${plan.command}\n\n${outcome.output || `(exit ${outcome.exitCode})`}`,
+                  `The project's ${failed.map((check) => check.plan.label).join(' and ')} check failed. ` +
+                  `Fix the cause, then finish again.\n\n${outcome.output}`,
               })
               continue
             }
+            verifiedChecks = outcome?.checks ?? []
           }
           break
         }
@@ -317,10 +327,19 @@ export class AgentRun {
       if (verificationFailure !== null) {
         this.status = 'failed'
         this.completed = true
-        const summary = `Verification failed (${verifiedPlan?.command}):\n${verificationFailure.slice(0, 2000)}`
+        const failedLabels = failedChecks.map((check) => check.plan.label)
+        const summary = `Verification failed (${failedChecks
+          .map((check) => check.plan.command)
+          .join(', ')}):\n${verificationFailure.slice(0, 2000)}`
         this.emit({ type: 'error', message: summary, fatal: true })
         if (this.options.emitRunFinished !== false) {
-          this.emit({ type: 'run_finished', status: 'failed', summary })
+          this.emit({
+            type: 'run_finished',
+            status: 'failed',
+            summary,
+            verified: false,
+            checks: failedLabels,
+          })
         }
         return {
           runId: this.id,
@@ -330,11 +349,18 @@ export class AgentRun {
           costUsd,
           modelId,
           messages,
+          verification: { verified: false, checks: failedLabels },
         }
       }
 
-      if (verifiedPlan && verifyRounds > 0) {
-        finalText = `${finalText || 'Completed'}\n\nVerified: ${verifiedPlan.command} passed.`
+      const verification: VerificationSummary = {
+        verified: verifiedChecks.length > 0 && verifiedChecks.every((check) => check.ok),
+        checks: verifiedChecks.map((check) => check.plan.label),
+      }
+      if (verifiedChecks.length) {
+        finalText = `${finalText || 'Completed'}\n\nVerified: ${verifiedChecks
+          .map((check) => check.plan.command)
+          .join(', ')} passed.`
       }
       this.status = 'success'
       this.completed = true
@@ -343,6 +369,8 @@ export class AgentRun {
           type: 'run_finished',
           status: 'success',
           summary: finalText || 'Completed',
+          verified: verification.verified,
+          checks: verification.checks,
         })
       }
       return {
@@ -353,6 +381,7 @@ export class AgentRun {
         costUsd,
         modelId,
         messages,
+        verification,
       }
     } catch (err) {
       const cancelled = signal.aborted || err instanceof AbortError
@@ -375,6 +404,7 @@ export class AgentRun {
         costUsd,
         modelId,
         messages,
+        verification: { verified: false, checks: [] },
       }
     }
   }

@@ -3,7 +3,7 @@ import type { ModelGateway } from '../gateway'
 import type { CommandRunner } from '../runner'
 import type { ArtifactDraft, SavedArtifact, TokenUsage } from '../types'
 import { EMPTY_USAGE, addUsage } from '../pricing'
-import { AgentRun } from './runtime'
+import { AgentRun, type VerificationSummary } from './runtime'
 import type { PreviewCaptureHook } from '../tools'
 import { EventBus, ROLES, roleDescriptor } from './roles'
 import type { AgentRole } from './roles'
@@ -27,6 +27,8 @@ export interface OrchestratorRun {
   subtasks: Subtask[]
   usage: TokenUsage
   costUsd: number
+  /** Whether the project's checks ran and passed for this run. */
+  verification: VerificationSummary
   model?: string
   createdAt: number
   finishedAt?: number
@@ -191,6 +193,7 @@ export class AgentOrchestrator {
       subtasks: [],
       usage: EMPTY_USAGE,
       costUsd: 0,
+      verification: { verified: false, checks: [] },
       model: options.model,
       createdAt: Date.now(),
     }
@@ -223,6 +226,7 @@ export class AgentOrchestrator {
       })
 
       const summaries: string[] = []
+      const verifications: VerificationSummary[] = []
       const parallel = run.subtasks.filter((t) => t.parallel)
       const sequential = run.subtasks.filter((t) => !t.parallel)
 
@@ -266,6 +270,7 @@ export class AgentOrchestrator {
         run.usage = addUsage(run.usage, result.usage)
         run.costUsd += result.costUsd
         if (result.summary) summaries.push(`${subtask.role} (${subtask.title}): ${result.summary.slice(0, 500)}`)
+        verifications.push(result.verification)
         this.bus.emit({
           type: 'task_finished',
           runId: run.id,
@@ -292,6 +297,14 @@ export class AgentOrchestrator {
       const cancelled = cancelledNow() || run.subtasks.some((t) => t.status === 'cancelled')
       run.status = cancelled ? 'cancelled' : failed ? 'failed' : 'success'
       run.finishedAt = Date.now()
+      const verifiedChecks = [...new Set(verifications.flatMap((item) => item.checks))]
+      run.verification = {
+        checks: verifiedChecks,
+        verified:
+          run.status === 'success' &&
+          verifiedChecks.length > 0 &&
+          verifications.every((item) => item.checks.length === 0 || item.verified),
+      }
       this.bus.emit({
         type: 'run_finished',
         runId: run.id,
@@ -300,6 +313,8 @@ export class AgentOrchestrator {
           run.status === 'success'
             ? summaries.join('\n') || 'Completed'
             : 'One or more agent tasks did not complete. Inspect the activity log for details.',
+        verified: run.verification.verified,
+        checks: run.verification.checks,
         at: Date.now(),
       })
     } catch (err) {
