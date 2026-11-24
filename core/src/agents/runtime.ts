@@ -296,8 +296,8 @@ export class AgentRun {
           tools,
           temperature: 0.2,
           signal,
-          ...(this.options.userId ? { userId: this.options.userId } : {}),
-          ...(this.options.budget ? { budget: this.options.budget } : {}),
+          userId: this.options.userId,
+          budget: this.options.budget,
         })) {
           if (chunk.delta) {
             text += chunk.delta

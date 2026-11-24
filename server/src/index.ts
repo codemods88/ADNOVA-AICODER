@@ -81,9 +81,8 @@ async function main() {
     return {
       limitUsd: budget.limitUsd,
       spentUsd: budget.spentUsd,
-      ...(budget.dailyLimitUsd > 0
-        ? { dailyLimitUsd: budget.dailyLimitUsd, dailySpentUsd: budget.spentTodayUsd }
-        : {}),
+      dailyLimitUsd: budget.dailyLimitUsd,
+      dailySpentUsd: budget.spentTodayUsd,
     }
   }
 
