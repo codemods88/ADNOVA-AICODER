@@ -60,6 +60,16 @@ function utcNextMonthStart(ms: number): number {
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
 }
 
+function utcDayStart(ms: number): number {
+  const date = new Date(ms)
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
+}
+
+/** Allowance a single run reserves at admission; caps admission of parallel runs. */
+const RUN_RESERVATION_USD = 0.5
+/** Reservations from crashed runs stop counting after this long. */
+const RESERVATION_TTL_MS = 6 * 60 * 60 * 1000
+
 /** True when a plan allows the model (exact id, "provider:*" or "*"). */
 export function modelAllowed(allowedModels: string[], modelId: string): boolean {
   if (!allowedModels.length) return true
@@ -202,6 +212,78 @@ export class UsageLedger {
     return Number(row?.cost ?? 0)
   }
 
+  private reservedSince(userId: string, since: number): number {
+    const row = this.db.get<{ amount: number | null }>(
+      'SELECT SUM(amount_usd) AS amount FROM budget_reservations WHERE user_id = ? AND created_at >= ?',
+      userId,
+      since,
+    )
+    return Number(row?.amount ?? 0)
+  }
+
+  /**
+   * Atomically admits a run against both windows: the check and the reservation
+   * are one transaction, so two runs cannot claim the same remaining allowance.
+   * Only part of the remaining budget is reserved per run (up to $0.50).
+   */
+  reserveRun(
+    userId: string,
+    runId: string,
+    now = Date.now(),
+  ): { ok: true; budget: UserBudget } | { ok: false; status: number; reason: string } {
+    return this.db.transaction(() => {
+      this.db.run('DELETE FROM budget_reservations WHERE created_at < ?', now - RESERVATION_TTL_MS)
+      const budget = this.budgetFor(userId, now)
+      const dayStart = utcDayStart(now)
+      const monthlyReserved = budget.limitUsd > 0 ? this.reservedSince(userId, budget.periodStart) : 0
+      const dailyReserved = budget.dailyLimitUsd > 0 ? this.reservedSince(userId, dayStart) : 0
+      const monthlyLeft =
+        budget.limitUsd > 0 ? budget.limitUsd - budget.spentUsd - monthlyReserved : Infinity
+      const dailyLeft =
+        budget.dailyLimitUsd > 0
+          ? budget.dailyLimitUsd - budget.spentTodayUsd - dailyReserved
+          : Infinity
+
+      if (budget.dailyLimitUsd > 0 && dailyLeft <= 0) {
+        return {
+          ok: false as const,
+          status: 402,
+          reason:
+            `Daily budget reached: $${budget.spentTodayUsd.toFixed(2)} of $${budget.dailyLimitUsd.toFixed(2)} used today (UTC).` +
+            (dailyReserved > 0 ? ` $${dailyReserved.toFixed(2)} is reserved by running agents.` : '') +
+            ' It resets at midnight UTC; an administrator can raise the daily burst limit under Admin → Users.',
+        }
+      }
+      if (budget.limitUsd > 0 && monthlyLeft <= 0) {
+        const resets = new Date(budget.resetsAt).toISOString().slice(0, 10)
+        return {
+          ok: false as const,
+          status: 402,
+          reason:
+            `Monthly budget reached: $${budget.spentUsd.toFixed(2)} of $${budget.limitUsd.toFixed(2)} used.` +
+            (monthlyReserved > 0 ? ` $${monthlyReserved.toFixed(2)} is reserved by running agents.` : '') +
+            ` It resets on ${resets} (UTC); an administrator can raise the allotment under Admin → Users.`,
+        }
+      }
+
+      const amount = Math.min(RUN_RESERVATION_USD, monthlyLeft, dailyLeft)
+      if (Number.isFinite(amount) && amount > 0) {
+        this.db.run(
+          'INSERT OR REPLACE INTO budget_reservations (user_id, run_id, amount_usd, created_at) VALUES (?, ?, ?, ?)',
+          userId,
+          runId,
+          amount,
+          now,
+        )
+      }
+      return { ok: true as const, budget }
+    })
+  }
+
+  releaseRun(runId: string): void {
+    this.db.run('DELETE FROM budget_reservations WHERE run_id = ?', runId)
+  }
+
   /**
    * The user's monthly USD allotment: a per-user override wins over the plan's
    * default. `period_start` is an admin reset anchor inside the current month.
@@ -222,8 +304,7 @@ export class UsageLedger {
     const anchor = Number(row?.period_start ?? 0)
     const periodStart = anchor > monthStart ? anchor : monthStart
     const spentUsd = this.spentBetween(userId, periodStart)
-    const nowDate = new Date(now)
-    const dayStart = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate())
+    const dayStart = utcDayStart(now)
     const spentTodayUsd = this.spentBetween(userId, dayStart)
     const dailyLimitUsd = Number(row?.daily_limit_usd ?? 0)
     const resetsAt = utcNextMonthStart(now)

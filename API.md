@@ -179,6 +179,12 @@ An optional daily burst limit (`dailyLimitUsd`) stacks on top of the monthly cap
 00:00 UTC and blocks the run whichever window is exhausted first, naming it in the message (the
 daily one when both are). Setting a monthly override leaves the daily limit in place.
 
+Admission is an atomic check-and-reserve per user: a run holds up to $0.50 of the unreserved
+remaining allowance in `budget_reservations` until it finishes, so parallel runs cannot each spend
+the same money. A refused run's message notes any allowance held by running agents. Reservations
+older than six hours (a crashed process) stop counting. A run also stops itself as soon as the
+spend it has produced crosses either limit, rather than only at the next start.
+
 Both are admin-only and written to the audit log as `admin.budget_set` / `admin.budget_reset`; a reset
 starts a fresh monthly window and does not touch the daily one.
 

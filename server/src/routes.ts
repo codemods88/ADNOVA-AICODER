@@ -583,8 +583,6 @@ export function createRoutes(app: App): Router {
 
     const quota = app.usage.checkRunQuota(ctx.user.id, body.model ?? app.getGateway().defaultModel)
     if (!quota.ok) throw new HttpError(quota.status, quota.reason)
-    const budget = app.usage.checkBudget(ctx.user.id)
-    if (!budget.ok) throw new HttpError(budget.status, budget.reason)
 
     const now = Date.now()
     let conversationId = body.conversationId
@@ -621,30 +619,38 @@ export function createRoutes(app: App): Router {
     const context = await buildProjectContext(app, project.id, body.context)
     const workspaceRoot = app.workspaces.rootFor(project.id).root
     const runId = `arun_${randomUUID().slice(0, 12)}`
-    // Snapshot before the first edit so the run's changes can be reviewed per hunk.
-    await app.reviews.checkpoint(runId, workspaceRoot).catch(() => undefined)
-    const run = app.orchestrator.start({
-      runId,
-      projectId: project.id,
-      workspace: workspaceRoot,
-      task: message,
-      model: body.model,
-      context,
-      userId: ctx.user.id,
-    })
-    app.db.run(
-      `INSERT INTO agent_runs (id, project_id, user_id, conversation_id, task, model, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'planning', ?)`,
-      run.id,
-      project.id,
-      ctx.user.id,
-      conversationId,
-      message,
-      body.model ?? app.getGateway().defaultModel ?? '',
-      Date.now(),
-    )
-    app.activity(project.id, ctx.user.id, 'agent.started', message.slice(0, 120))
-    return json({ runId: run.id, conversationId }, { status: 202 })
+    // Atomic check-and-reserve: parallel runs cannot claim the same allowance.
+    const budget = app.usage.reserveRun(ctx.user.id, runId)
+    if (!budget.ok) throw new HttpError(budget.status, budget.reason)
+    try {
+      // Snapshot before the first edit so the run's changes can be reviewed per hunk.
+      await app.reviews.checkpoint(runId, workspaceRoot).catch(() => undefined)
+      const run = app.orchestrator.start({
+        runId,
+        projectId: project.id,
+        workspace: workspaceRoot,
+        task: message,
+        model: body.model,
+        context,
+        userId: ctx.user.id,
+      })
+      app.db.run(
+        `INSERT INTO agent_runs (id, project_id, user_id, conversation_id, task, model, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'planning', ?)`,
+        run.id,
+        project.id,
+        ctx.user.id,
+        conversationId,
+        message,
+        body.model ?? app.getGateway().defaultModel ?? '',
+        Date.now(),
+      )
+      app.activity(project.id, ctx.user.id, 'agent.started', message.slice(0, 120))
+      return json({ runId: run.id, conversationId }, { status: 202 })
+    } catch (err) {
+      app.usage.releaseRun(runId)
+      throw err
+    }
   }))
 
   router.get('/api/runs/:id', auth(async (ctx) => {

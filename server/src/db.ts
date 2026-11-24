@@ -100,6 +100,21 @@ CREATE TABLE IF NOT EXISTS user_budgets (
     name: 'daily budget burst limits',
     up: (db) => db.exec('ALTER TABLE user_budgets ADD COLUMN daily_limit_usd REAL;'),
   },
+  {
+    version: 5,
+    name: 'budget reservations',
+    up: (db) =>
+      db.exec(`
+CREATE TABLE IF NOT EXISTS budget_reservations (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL,
+  amount_usd REAL NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS idx_budget_reservations_created ON budget_reservations(created_at);
+`),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version

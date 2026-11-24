@@ -515,6 +515,8 @@ async function main() {
     publish(event)
 
     if (event.type === 'run_finished') {
+      // The run is no longer holding a slice of the user's budget.
+      usage.releaseRun(event.runId)
       const run = orchestrator.getRun(event.runId)
       const row = db.get<{ user_id: string; project_id: string; conversation_id: string | null; model: string }>(
         'SELECT user_id, project_id, conversation_id, model FROM agent_runs WHERE id = ?',

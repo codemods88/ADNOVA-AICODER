@@ -160,6 +160,30 @@ export class AgentRun {
     return true
   }
 
+  /**
+   * Stops the run once the spend produced by this run crosses a window limit.
+   * The allowances are the values captured when the run was admitted.
+   */
+  private assertBudget(costUsd: number): void {
+    const budget = this.options.budget
+    if (!budget) return
+    if (budget.dailyLimitUsd && budget.dailyLimitUsd > 0) {
+      const dailySpent = (budget.dailySpentUsd ?? 0) + costUsd
+      if (dailySpent >= budget.dailyLimitUsd) {
+        throw new Error(
+          `Daily budget reached during this run: $${dailySpent.toFixed(2)} of $${budget.dailyLimitUsd.toFixed(2)} used today. ` +
+            'The run was stopped; it resets at midnight UTC and an administrator can raise the daily burst limit.',
+        )
+      }
+    }
+    if (budget.limitUsd > 0 && budget.spentUsd + costUsd >= budget.limitUsd) {
+      throw new Error(
+        `Monthly budget reached during this run: $${(budget.spentUsd + costUsd).toFixed(2)} of $${budget.limitUsd.toFixed(2)} used. ` +
+          'The run was stopped; an administrator can raise the allotment or wait for the monthly reset.',
+      )
+    }
+  }
+
   private async waitIfPaused(): Promise<void> {
     if (!this.paused) return
     await new Promise<void>((resolve) => this.resumeWaiters.push(resolve))
@@ -283,6 +307,7 @@ export class AgentRun {
         }
         if (stepUsage) usage = addUsage(usage, stepUsage)
         this.emit({ type: 'usage', usage, costUsd, modelId: stepModel })
+        this.assertBudget(costUsd)
         if (text.trim()) this.emit({ type: 'assistant_message', text, step })
 
         if (calls.length === 0) {

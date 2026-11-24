@@ -190,6 +190,64 @@ describe('per-user monthly budget', () => {
     }
   })
 
+  test('reserves remaining allowance atomically so concurrent runs cannot share it', () => {
+    db.run(
+      "INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u5', 'u5@example.com', 'x', 'user', 'pro', ?)",
+      NOW,
+    )
+    db.run(
+      `INSERT INTO usage_events (user_id, model_id, provider_id, prompt_tokens, completion_tokens, cost_usd, at)
+       VALUES ('u5', 'model', 'provider', 1, 1, ?, ?)`,
+      0.6,
+      NOW,
+    )
+    ledger.setBudget('u5', 1, 'admin')
+
+    const first = ledger.reserveRun('u5', 'run-a', NOW)
+    expect(first.ok).toBe(true)
+    // $0.40 was left; the whole remainder is now held by run-a.
+    const second = ledger.reserveRun('u5', 'run-b', NOW)
+    expect(second.ok).toBe(false)
+    if (!second.ok) {
+      expect(second.status).toBe(402)
+      expect(second.reason).toContain('Monthly budget reached')
+      expect(second.reason).toContain('reserved by running agents')
+    }
+
+    // Releasing the first run's hold makes the allowance available again.
+    ledger.releaseRun('run-a')
+    expect(ledger.reserveRun('u5', 'run-b', NOW).ok).toBe(true)
+    ledger.releaseRun('run-b')
+  })
+
+  test('reservations respect the daily window and stop counting after a release', () => {
+    db.run(
+      "INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u6', 'u6@example.com', 'x', 'user', 'free', ?)",
+      NOW,
+    )
+    db.run(
+      `INSERT INTO usage_events (user_id, model_id, provider_id, prompt_tokens, completion_tokens, cost_usd, at)
+       VALUES ('u6', 'model', 'provider', 1, 1, 0.8, ?)`,
+      NOW,
+    )
+    ledger.setDailyBudget('u6', 1, 'admin')
+
+    expect(ledger.reserveRun('u6', 'run-c', NOW).ok).toBe(true)
+    const blocked = ledger.reserveRun('u6', 'run-d', NOW)
+    expect(blocked.ok).toBe(false)
+    if (!blocked.ok) {
+      expect(blocked.reason).toContain('Daily budget reached')
+      expect(blocked.reason).toContain('reserved by running agents')
+    }
+
+    // The next UTC day has its own window: neither yesterday's spend nor its
+    // reservation is counted.
+    const tomorrow = NOW + 24 * 60 * 60 * 1000
+    expect(ledger.reserveRun('u6', 'run-e', tomorrow).ok).toBe(true)
+    ledger.releaseRun('run-c')
+    ledger.releaseRun('run-e')
+  })
+
   test('a user with no allotment anywhere is unlimited by the budget gate', () => {
     db.run("INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u2', 'u2@example.com', 'x', 'user', 'free', ?)", NOW)
     const budget = ledger.budgetFor('u2', NOW)
