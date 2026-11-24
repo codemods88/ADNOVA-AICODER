@@ -52,7 +52,13 @@ interface AuditRow {
   at: number
 }
 
-export function AdminScreen({ notify }: { notify: (message: string, kind?: 'ok' | 'err') => void }) {
+export function AdminScreen({
+  notify,
+  onOpenSettings,
+}: {
+  notify: (message: string, kind?: 'ok' | 'err') => void
+  onOpenSettings: () => void
+}) {
   const [overview, setOverview] = useState<Overview | null>(null)
   const [users, setUsers] = useState<UserRow[]>([])
   const [campaigns, setCampaigns] = useState<CampaignRow[]>([])
@@ -211,6 +217,14 @@ export function AdminScreen({ notify }: { notify: (message: string, kind?: 'ok' 
 
           <h2 className="section-title">Providers</h2>
           <section className="card panel-pad">
+            <div className="row-between" style={{ marginBottom: 10 }}>
+              <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>
+                Providers apply to every account. Add or delete them in Settings.
+              </p>
+              <button className="btn btn-sm" onClick={onOpenSettings}>
+                Manage providers
+              </button>
+            </div>
             <table className="table">
               <thead><tr><th>Id</th><th>Kind</th><th>Endpoint</th><th>Models</th><th>Key</th></tr></thead>
               <tbody>

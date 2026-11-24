@@ -163,6 +163,32 @@ export function SettingsScreen({
     }
   }
 
+  const deleteProvider = async (provider: ProviderView) => {
+    if (
+      !window.confirm(
+        `Delete the ${provider.label} provider? Its models disappear from the model picker for everyone.`,
+      )
+    ) {
+      return
+    }
+    setBusy(true)
+    try {
+      await api(`/api/providers/${provider.id}`, { method: 'DELETE' })
+      setHealth((current) => {
+        const next = { ...current }
+        delete next[provider.id]
+        return next
+      })
+      await load()
+      await onChanged()
+      notify(`Deleted ${provider.label}`)
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Could not delete the provider', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const addProvider = async (event: React.FormEvent) => {
     event.preventDefault()
     setBusy(true)
@@ -376,7 +402,7 @@ export function SettingsScreen({
       <section className="card panel-pad">
         <table className="table">
           <thead>
-            <tr><th>Provider</th><th>Kind</th><th>Endpoint</th><th>Models</th><th>Key</th><th>Health</th></tr>
+            <tr><th>Provider</th><th>Kind</th><th>Endpoint</th><th>Models</th><th>Key</th><th>Actions</th></tr>
           </thead>
           <tbody>
             {providers.map((provider) => (
@@ -387,7 +413,21 @@ export function SettingsScreen({
                 <td className="mono">{provider.models.map((m) => m.name).join(', ') || '—'}</td>
                 <td>{provider.hasKey ? <span className="badge badge-ok">configured</span> : <span className="badge">none</span>}</td>
                 <td>
-                  <button className="btn btn-sm" onClick={() => void testProvider(provider.id)}>Test</button>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button className="btn btn-sm" onClick={() => void testProvider(provider.id)}>
+                      Test
+                    </button>
+                    {me.user.role === 'admin' && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => void deleteProvider(provider)}
+                        disabled={busy}
+                        title={`Delete ${provider.label}`}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
                   <div className="hint" style={{ marginTop: 4, maxWidth: 260 }}>{health[provider.id] ?? ''}</div>
                 </td>
               </tr>
@@ -439,7 +479,7 @@ export function SettingsScreen({
             <button className="btn btn-primary btn-sm" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save provider'}</button>
           </form>
         ) : (
-          <p className="hint" style={{ marginTop: 14 }}>Administrators can add providers. Ask an admin to configure one.</p>
+          <p className="hint" style={{ marginTop: 14 }}>Administrators can add and delete providers. Ask an admin to configure one.</p>
         )}
       </section>
 

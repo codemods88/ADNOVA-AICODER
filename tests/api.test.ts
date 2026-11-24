@@ -621,7 +621,7 @@ describe('administration', () => {
     expect((await admin.request('/api/admin/overview')).body.spendUncapped).toBe(false)
   })
 
-  test('non-admin users cannot read admin endpoints', async () => {
+  test('non-admin users cannot read admin endpoints or manage providers', async () => {
     const user = await new Client().bootstrap()
     await user.request('/api/auth/login', {
       method: 'POST',
@@ -629,6 +629,15 @@ describe('administration', () => {
     })
     const overview = await user.request('/api/admin/overview')
     expect(overview.status).toBe(403)
+
+    const added = await user.request('/api/providers', {
+      method: 'POST',
+      body: { id: 'sneaky', kind: 'openai', label: 'Sneaky', baseUrl: 'https://example.test/v1' },
+    })
+    expect(added.status).toBe(403)
+
+    const removed = await user.request('/api/providers/ollama', { method: 'DELETE' })
+    expect(removed.status).toBe(403)
   })
 })
 

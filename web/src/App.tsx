@@ -189,7 +189,7 @@ export function App() {
           <SettingsScreen me={me} theme={theme} setTheme={setTheme} notify={notify} onChanged={refreshMe} />
         )}
         {view === 'admin' && me.user.role === 'admin' && (
-          <AdminScreen notify={notify} />
+          <AdminScreen notify={notify} onOpenSettings={() => setView('settings')} />
         )}
       </main>
       <ToastStack toasts={toasts} />
