@@ -22,6 +22,9 @@ interface UserBudgetView {
   usedPercent: number
   level: 'ok' | 'warn' | 'critical' | 'exhausted'
   projectedMonthEndUsd: number
+  dailyLimitUsd: number
+  spentTodayUsd: number
+  dailyRemainingUsd: number
 }
 
 interface UsageSummary {
@@ -322,7 +325,31 @@ export function SettingsScreen({
                     </div>
                   </div>
                 )}
+                {budget && budget.dailyLimitUsd > 0 && (
+                  <div className="stat">
+                    <div className="k">Daily budget left</div>
+                    <div className="v">{formatMoney(budget.dailyRemainingUsd)}</div>
+                    <div className="hint" style={{ marginTop: 2 }}>
+                      {formatMoney(budget.spentTodayUsd)} of {formatMoney(budget.dailyLimitUsd)} today · resets at midnight UTC
+                    </div>
+                  </div>
+                )}
               </div>
+              {budget && budget.dailyLimitUsd > 0 && budget.spentTodayUsd / budget.dailyLimitUsd >= 0.8 && (
+                <div className="alert alert-warn" role="alert" style={{ marginBottom: 12 }}>
+                  <span>
+                    <strong>
+                      {budget.spentTodayUsd >= budget.dailyLimitUsd
+                        ? "Today's daily budget is used"
+                        : budget.spentTodayUsd / budget.dailyLimitUsd >= 0.95
+                          ? "95% of today's daily limit is used"
+                          : "80% of today's daily limit is used"}
+                    </strong>{' '}
+                    ({formatMoney(budget.spentTodayUsd)} of {formatMoney(budget.dailyLimitUsd)}, {Math.floor((budget.spentTodayUsd / budget.dailyLimitUsd) * 100)}%).
+                    It resets at midnight UTC.
+                  </span>
+                </div>
+              )}
               {budget && budget.limitUsd > 0 && (budget.level === 'warn' || budget.level === 'critical') && (
                 <div className="alert alert-warn" role="alert" style={{ marginBottom: 12 }}>
                   <span>
