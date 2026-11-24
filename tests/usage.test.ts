@@ -389,6 +389,50 @@ describe('per-user monthly budget', () => {
     })
   })
 
+  test('alerts immediately when a limit is lowered below spend, without duplicating', () => {
+    db.run(
+      "INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u10', 'u10@example.com', 'x', 'user', 'free', ?)",
+      NOW,
+    )
+    ledger.record({
+      userId: 'u10',
+      modelId: 'model',
+      providerId: 'provider',
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      costUsd: 8,
+    })
+    expect(
+      db.all("SELECT id FROM budget_alerts WHERE user_id = 'u10'"),
+    ).toHaveLength(0)
+
+    // Setting a $5 monthly limit when $8 is already spent crosses all thresholds.
+    ledger.setBudget('u10', 5, 'admin', 'tighten spend')
+    const monthly = db.all<{ window_kind: string; threshold: number }>(
+      "SELECT window_kind, threshold FROM budget_alerts WHERE user_id = 'u10' ORDER BY threshold",
+    )
+    expect(monthly).toEqual([
+      { window_kind: 'monthly', threshold: 80 },
+      { window_kind: 'monthly', threshold: 95 },
+      { window_kind: 'monthly', threshold: 100 },
+    ])
+
+    // Raising it does not repeat them, and a lower daily limit alerts separately.
+    ledger.setBudget('u10', 20, 'admin')
+    expect(
+      db.all("SELECT id FROM budget_alerts WHERE user_id = 'u10' AND window_kind = 'monthly'"),
+    ).toHaveLength(3)
+    ledger.setDailyBudget('u10', 6, 'admin', 'burst cap')
+    const all = db.all<{ window_kind: string; threshold: number }>(
+      "SELECT window_kind, threshold FROM budget_alerts WHERE user_id = 'u10' ORDER BY window_kind, threshold",
+    )
+    expect(all.filter((row) => row.window_kind === 'daily')).toEqual([
+      { window_kind: 'daily', threshold: 80 },
+      { window_kind: 'daily', threshold: 95 },
+      { window_kind: 'daily', threshold: 100 },
+    ])
+    expect(all).toHaveLength(6)
+  })
+
   test('a user with no allotment anywhere is unlimited by the budget gate', () => {
     db.run("INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u2', 'u2@example.com', 'x', 'user', 'free', ?)", NOW)
     const budget = ledger.budgetFor('u2', NOW)

@@ -196,7 +196,7 @@ and the reason. `GET /api/admin/users/:id/budget/history` returns `{ email, even
 changes with blocked runs/calls (`window_kind`, spend, limit, run id, source) newest first.
 
 Threshold crossings (80%, 95%, 100%) are recorded once per user, window and period in `budget_alerts`
-when usage is recorded, and `GET /api/admin/alerts` lists the 50 most recent with the account email.
+when usage is recorded or a limit is set/lowered below existing spend, and `GET /api/admin/alerts` lists the 50 most recent with the account email.
 The web client polls `/api/usage` for the global badge and shows one toast per threshold and period.
 Admins also poll `/api/admin/alerts` from the app shell: the Admin tab shows a badge for the last
 24 hours' alerts and each unseen alert id (persisted per admin in localStorage) produces one toast;

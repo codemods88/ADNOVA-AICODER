@@ -531,6 +531,8 @@ export class UsageLedger {
       actorId: adminId,
       reason,
     })
+    // A lowered limit can already be past its thresholds; dedupe handles repeats.
+    this.checkBudgetAlerts(userId)
   }
 
   /** null or 0 removes the daily burst limit; the monthly override is untouched. */
@@ -561,6 +563,7 @@ export class UsageLedger {
       actorId: adminId,
       reason,
     })
+    this.checkBudgetAlerts(userId)
   }
 
   /** Starts a fresh spending window without changing the limit. */
