@@ -161,7 +161,21 @@ A connected GitHub token enables the agent's `github` tool (`list_issues`, `crea
 `spendUncapped: true` means a keyed provider is enabled while `ADNOVA_SPEND_LIMIT_USD` is 0, so paid
 inference has no ceiling. It is returned by `/api/auth/me` and `/api/admin/overview`.
 
-`GET /api/usage` → `{ summary: { promptTokens, completionTokens, totalTokens, costUsd, runs, byModel, byDay, dailyTokenLimit, tokensToday }, spendLimitUsd, spentUsd }`.
+`GET /api/usage` → `{ summary: { promptTokens, completionTokens, totalTokens, costUsd, runs, byModel, byDay, dailyTokenLimit, tokensToday }, budget: { limitUsd, source, periodStart, resetsAt, spentUsd, remainingUsd }, spendLimitUsd, spentUsd }`.
+
+## Budgets
+
+Monthly USD allotments are per user. An override wins over the plan's `monthly_budget_usd`; with
+neither, only the instance-wide `ADNOVA_SPEND_LIMIT_USD` applies. Spend is summed from `usage_events`
+for the current UTC month (or from the admin reset anchor). At 100% new runs are refused with 402 and
+the message names the limit and reset date; a run that already started is allowed to finish.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| PUT | `/api/admin/users/:id/budget` | `{ monthlyLimitUsd }` — positive sets an override, `null`/`0` clears it to inherit the plan |
+| POST | `/api/admin/users/:id/budget/reset` | Starts a fresh spending window without changing the limit |
+
+Both are admin-only and written to the audit log as `admin.budget_set` / `admin.budget_reset`.
 
 ## Preview
 

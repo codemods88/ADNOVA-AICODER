@@ -19,6 +19,14 @@ interface Overview {
   terminals: number
 }
 
+interface UserBudget {
+  limitUsd: number
+  source: 'user' | 'plan' | 'none'
+  spentUsd: number
+  remainingUsd: number
+  resetsAt: number
+}
+
 interface UserRow {
   id: string
   email: string
@@ -29,6 +37,7 @@ interface UserRow {
   last_login_at: number | null
   disabled: number
   project_count: number
+  budget: UserBudget
 }
 
 interface CampaignRow {
@@ -111,6 +120,36 @@ export function AdminScreen({
       notify('Account created')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not create the account', 'err')
+    }
+  }
+
+  const setBudget = async (user: UserRow) => {
+    const answer = window.prompt(
+      `Monthly budget in USD for ${user.email}. Leave blank to inherit the plan, or 0 to clear it.`,
+      user.budget.limitUsd > 0 ? String(user.budget.limitUsd) : '',
+    )
+    if (answer === null) return
+    const value = answer.trim()
+    try {
+      await api(`/api/admin/users/${user.id}/budget`, {
+        method: 'PUT',
+        body: { monthlyLimitUsd: value === '' ? null : Number(value) },
+      })
+      await load()
+      notify('Budget updated')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update the budget', 'err')
+    }
+  }
+
+  const resetBudget = async (user: UserRow) => {
+    if (!window.confirm(`Start a fresh spending window for ${user.email}? Usage so far this month stops counting against their budget.`)) return
+    try {
+      await api(`/api/admin/users/${user.id}/budget/reset`, { method: 'POST', body: {} })
+      await load()
+      notify('Budget window reset')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not reset the budget', 'err')
     }
   }
 
@@ -289,7 +328,7 @@ export function AdminScreen({
 
           <section className="card panel-pad">
             <table className="table">
-              <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Plan</th><th>Projects</th><th>Last login</th><th /></tr></thead>
+              <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Plan</th><th>Budget</th><th>Projects</th><th>Last login</th><th /></tr></thead>
               <tbody>
                 {users.map((user) => {
                   const isSelf = user.id === selfId
@@ -302,6 +341,32 @@ export function AdminScreen({
                       <td className="mono">{user.email}</td>
                       <td><span className={`badge ${user.role === 'admin' ? 'badge-accent' : ''}`}>{user.role}</span></td>
                       <td>{user.plan}</td>
+                      <td>
+                        {user.budget.limitUsd > 0 ? (
+                          <div>
+                            <div className="mono" style={{ fontSize: 11.5 }}>
+                              {formatMoney(user.budget.spentUsd)} / {formatMoney(user.budget.limitUsd)}
+                            </div>
+                            <div className="dim" style={{ fontSize: 11 }}>
+                              {user.budget.source === 'plan' ? 'plan default' : 'per user'} · resets{' '}
+                              {new Date(user.budget.resetsAt).toLocaleDateString()}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="dim">none</span>
+                        )}
+                        <div className="row" style={{ gap: 4, marginTop: 4 }}>
+                          <button className="btn btn-sm" onClick={() => void setBudget(user)}>Set</button>
+                          <button
+                            className="btn btn-sm btn-ghost"
+                            disabled={!user.budget.limitUsd}
+                            onClick={() => void resetBudget(user)}
+                            title="Start a fresh spending window"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      </td>
                       <td>{user.project_count}</td>
                       <td>{user.last_login_at ? new Date(user.last_login_at).toLocaleString() : 'never'}</td>
                       <td>
@@ -317,7 +382,7 @@ export function AdminScreen({
                     </tr>
                   )
                 })}
-                {users.length === 0 && <tr><td colSpan={7} className="dim">No accounts yet.</td></tr>}
+                {users.length === 0 && <tr><td colSpan={8} className="dim">No accounts yet.</td></tr>}
               </tbody>
             </table>
           </section>

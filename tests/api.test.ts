@@ -493,6 +493,38 @@ describe('administration', () => {
     const listed = await admin.request('/api/admin/users')
     expect((listed.body.users as Array<{ id: string }>).some((u) => u.id === createdId)).toBe(true)
 
+    const budget = await admin.request(`/api/admin/users/${createdId}/budget`, {
+      method: 'PUT',
+      body: { monthlyLimitUsd: 12.5 },
+    })
+    expect(budget.status).toBe(200)
+    expect(budget.body.budget.limitUsd).toBe(12.5)
+    expect(budget.body.budget.source).toBe('user')
+
+    const withBudget = await admin.request('/api/admin/users')
+    const budgetRow = (
+      withBudget.body.users as Array<{ id: string; budget: { limitUsd: number } }>
+    ).find((u) => u.id === createdId)
+    expect(budgetRow?.budget.limitUsd).toBe(12.5)
+
+    const reset = await admin.request(`/api/admin/users/${createdId}/budget/reset`, {
+      method: 'POST',
+      body: {},
+    })
+    expect(reset.status).toBe(200)
+    expect(reset.body.budget.spentUsd).toBe(0)
+
+    const invalid = await admin.request(`/api/admin/users/${createdId}/budget`, {
+      method: 'PUT',
+      body: { monthlyLimitUsd: -1 },
+    })
+    expect(invalid.status).toBe(400)
+
+    const audit = await admin.request('/api/admin/audit')
+    expect(
+      (audit.body.logs as Array<{ action: string }>).some((log) => log.action === 'admin.budget_set'),
+    ).toBe(true)
+
     const self = await admin.request('/api/auth/me')
     const selfDelete = await admin.request(`/api/admin/users/${(self.body.user as { id: string }).id}`, {
       method: 'DELETE',
@@ -638,6 +670,12 @@ describe('administration', () => {
 
     const removed = await user.request('/api/providers/ollama', { method: 'DELETE' })
     expect(removed.status).toBe(403)
+
+    const budget = await user.request('/api/admin/users/someone/budget', {
+      method: 'PUT',
+      body: { monthlyLimitUsd: 5 },
+    })
+    expect(budget.status).toBe(403)
   })
 })
 

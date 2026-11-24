@@ -334,6 +334,39 @@ describe('Ollama adapter', () => {
   })
 })
 
+describe('per-run budget', () => {
+  test('refuses the model call when the monthly allowance is spent', async () => {
+    const gateway = makeGateway({ inputPrice: 0.5 })
+    let error: unknown
+    try {
+      for await (const _chunk of gateway.stream({
+        messages: [{ role: 'user', content: 'hello' }],
+        budget: { limitUsd: 1, spentUsd: 1.5 },
+      })) {
+        // no chunks should arrive
+      }
+    } catch (err) {
+      error = err
+    }
+    expect(error).toBeInstanceOf(GatewayError)
+    expect((error as GatewayError).code).toBe('spend_limit')
+    expect((error as Error).message).toContain('monthly allotment')
+  })
+
+  test('allows the call while the allowance still has room', async () => {
+    mode = 'text'
+    const gateway = makeGateway({ inputPrice: 0.5 })
+    let text = ''
+    for await (const chunk of gateway.stream({
+      messages: [{ role: 'user', content: 'hello' }],
+      budget: { limitUsd: 10, spentUsd: 2 },
+    })) {
+      if (chunk.delta) text += chunk.delta
+    }
+    expect(text).toBe('Hello world')
+  })
+})
+
 describe('image input', () => {
   test('sends an attached image as an image_url part', async () => {
     mode = 'text'

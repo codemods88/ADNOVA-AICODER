@@ -111,6 +111,8 @@ export class ModelGateway {
       temperature?: number
       maxTokens?: number
       signal?: AbortSignal
+      /** Per-user monthly allowance checked before every model call. */
+      budget?: { limitUsd: number; spentUsd: number }
     },
   ): AsyncGenerator<ChatChunk & { modelId?: string; costUsd?: number }> {
     const candidates = this.chain(request.model)
@@ -120,14 +122,17 @@ export class ModelGateway {
       const provider = this.providerFor(model)
       try {
         assertWithinSpendLimit({
-          spentUsd: this.options.spentUsd?.() ?? 0,
-          limitUsd: this.options.spendLimitUsd ?? 0,
+          spentUsd: request.budget?.spentUsd ?? this.options.spentUsd?.() ?? 0,
+          limitUsd: request.budget?.limitUsd ?? this.options.spendLimitUsd ?? 0,
           model,
           providerKeyPresent: provider.hasKey,
         })
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
         throw new GatewayError(
-          err instanceof Error ? err.message : String(err),
+          request.budget
+            ? `${message} This is the monthly allotment for this account; it resets at the start of next month (UTC).`
+            : message,
           'spend_limit',
         )
       }
@@ -230,6 +235,7 @@ export class ModelGateway {
     temperature?: number
     maxTokens?: number
     signal?: AbortSignal
+    budget?: { limitUsd: number; spentUsd: number }
   }): Promise<StreamResult> {
     let text = ''
     let toolCalls: ToolCall[] = []

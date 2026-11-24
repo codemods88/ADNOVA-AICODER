@@ -13,6 +13,14 @@ interface ProviderView {
   models: Array<{ name: string; id: string; contextWindow: number; local: boolean }>
 }
 
+interface UserBudgetView {
+  limitUsd: number
+  source: 'user' | 'plan' | 'none'
+  spentUsd: number
+  remainingUsd: number
+  resetsAt: number
+}
+
 interface UsageSummary {
   promptTokens: number
   completionTokens: number
@@ -45,6 +53,7 @@ export function SettingsScreen({
   const [issuedToken, setIssuedToken] = useState<string | null>(null)
   const [providers, setProviders] = useState<ProviderView[]>([])
   const [usage, setUsage] = useState<UsageSummary | null>(null)
+  const [budget, setBudget] = useState<UserBudgetView | null>(null)
   const [health, setHealth] = useState<Record<string, string>>({})
   const [providerForm, setProviderForm] = useState({ id: 'ollama-remote', kind: 'ollama', label: 'Ollama (remote)', baseUrl: 'http://192.168.1.50:11434', apiKey: '', models: 'qwen2.5-coder:7b' })
   const [integrations, setIntegrations] = useState<Integration[]>([])
@@ -56,12 +65,13 @@ export function SettingsScreen({
       const [tokenData, providerData, usageData, integrationData] = await Promise.all([
         api<{ tokens: typeof tokens }>('/api/auth/tokens'),
         api<{ providers: ProviderView[] }>('/api/providers'),
-        api<{ summary: UsageSummary }>('/api/usage'),
+        api<{ summary: UsageSummary; budget: UserBudgetView }>('/api/usage'),
         api<{ integrations: Integration[] }>('/api/integrations'),
       ])
       setTokens(tokenData.tokens)
       setProviders(providerData.providers)
       setUsage(usageData.summary)
+      setBudget(usageData.budget)
       setIntegrations(integrationData.integrations)
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not load settings', 'err')
@@ -299,7 +309,26 @@ export function SettingsScreen({
                   <div className="k">Runs</div>
                   <div className="v">{usage.runs}</div>
                 </div>
+                {budget && budget.limitUsd > 0 && (
+                  <div className="stat">
+                    <div className="k">Budget left</div>
+                    <div className="v">{formatMoney(budget.remainingUsd)}</div>
+                    <div className="hint" style={{ marginTop: 2 }}>
+                      of {formatMoney(budget.limitUsd)} · resets{' '}
+                      {new Date(budget.resetsAt).toLocaleDateString()}
+                    </div>
+                  </div>
+                )}
               </div>
+              {budget && budget.limitUsd > 0 && budget.remainingUsd <= 0 && (
+                <div className="alert alert-warn" role="alert" style={{ marginBottom: 12 }}>
+                  <span>
+                    Monthly budget used ({formatMoney(budget.spentUsd)} of {formatMoney(budget.limitUsd)}).
+                    New agent runs are blocked until {new Date(budget.resetsAt).toLocaleDateString()} or an
+                    administrator raises the allotment.
+                  </span>
+                </div>
+              )}
               <div className="bar-chart" aria-label="Daily token usage">
                 {usage.byDay.length === 0 && <span className="dim" style={{ fontSize: 12 }}>No usage recorded yet.</span>}
                 {usage.byDay.map((day) => {

@@ -583,6 +583,8 @@ export function createRoutes(app: App): Router {
 
     const quota = app.usage.checkRunQuota(ctx.user.id, body.model ?? app.getGateway().defaultModel)
     if (!quota.ok) throw new HttpError(quota.status, quota.reason)
+    const budget = app.usage.checkBudget(ctx.user.id)
+    if (!budget.ok) throw new HttpError(budget.status, budget.reason)
 
     const now = Date.now()
     let conversationId = body.conversationId
@@ -1056,6 +1058,7 @@ export function createRoutes(app: App): Router {
   router.get('/api/usage', auth(async (ctx) => {
     return json({
       summary: app.usage.summary(ctx.user.id),
+      budget: app.usage.budgetFor(ctx.user.id),
       spendLimitUsd: app.config.spendLimitUsd,
       spentUsd: app.usage.spentUsd,
     })
@@ -1213,7 +1216,10 @@ export function createRoutes(app: App): Router {
     }>(`SELECT u.id, u.email, u.name, u.role, u.plan, u.created_at, u.last_login_at, u.disabled,
           (SELECT COUNT(*) FROM projects p WHERE p.owner_id = u.id) AS project_count
         FROM users u ORDER BY u.created_at DESC LIMIT 200`)
-    return json({ users, selfId: ctx.user.id })
+    return json({
+      users: users.map((user) => ({ ...user, budget: app.usage.budgetFor(user.id) })),
+      selfId: ctx.user.id,
+    })
   }))
 
   router.post('/api/admin/users', admin(async (ctx) => {
@@ -1252,6 +1258,31 @@ export function createRoutes(app: App): Router {
 
   router.get('/api/admin/campaigns', admin(async () => {
     return json({ campaigns: app.db.all('SELECT * FROM ad_campaigns ORDER BY created_at DESC') })
+  }))
+
+  router.put('/api/admin/users/:id/budget', admin(async (ctx) => {
+    const user = app.db.get<{ id: string }>('SELECT id FROM users WHERE id = ?', ctx.params.id)
+    if (!user) throw new HttpError(404, 'User not found')
+    const body = await ctx.body<{ monthlyLimitUsd?: unknown }>()
+    let limit: number | null = null
+    if (body.monthlyLimitUsd !== null && body.monthlyLimitUsd !== undefined && body.monthlyLimitUsd !== '') {
+      const parsed = Number(body.monthlyLimitUsd)
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new HttpError(400, 'monthlyLimitUsd must be zero or a positive number')
+      }
+      limit = parsed > 0 ? Math.round(parsed * 100) / 100 : null
+    }
+    app.usage.setBudget(ctx.params.id, limit, ctx.user.id)
+    app.audit(ctx.user.id, 'admin.budget_set', ctx.params.id, { monthlyLimitUsd: limit }, ctx.ip)
+    return json({ ok: true, budget: app.usage.budgetFor(ctx.params.id) })
+  }))
+
+  router.post('/api/admin/users/:id/budget/reset', admin(async (ctx) => {
+    const user = app.db.get<{ id: string }>('SELECT id FROM users WHERE id = ?', ctx.params.id)
+    if (!user) throw new HttpError(404, 'User not found')
+    app.usage.resetBudget(ctx.params.id, ctx.user.id)
+    app.audit(ctx.user.id, 'admin.budget_reset', ctx.params.id, {}, ctx.ip)
+    return json({ ok: true, budget: app.usage.budgetFor(ctx.params.id) })
   }))
 
   router.post('/api/admin/campaigns', admin(async (ctx) => {

@@ -16,11 +16,39 @@ export interface UsageSummary {
 export interface PlanLimits {
   planId: string
   dailyTokenLimit: number
+  /** Monthly USD allotment from the plan; 0 means none. */
+  monthlyBudgetUsd: number
   /** Model ids or "provider:*" entries; empty means no restriction. */
   allowedModels: string[]
 }
 
-const FALLBACK_PLAN: PlanLimits = { planId: 'free', dailyTokenLimit: 200_000, allowedModels: [] }
+export interface UserBudget {
+  limitUsd: number
+  source: 'user' | 'plan' | 'none'
+  /** Start of the spending window, in ms. */
+  periodStart: number
+  /** When the calendar window rolls over, in ms (UTC month boundary). */
+  resetsAt: number
+  spentUsd: number
+  remainingUsd: number
+}
+
+const FALLBACK_PLAN: PlanLimits = {
+  planId: 'free',
+  dailyTokenLimit: 200_000,
+  monthlyBudgetUsd: 0,
+  allowedModels: [],
+}
+
+function utcMonthStart(ms: number): number {
+  const date = new Date(ms)
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)
+}
+
+function utcNextMonthStart(ms: number): number {
+  const date = new Date(ms)
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
+}
 
 /** True when a plan allows the model (exact id, "provider:*" or "*"). */
 export function modelAllowed(allowedModels: string[], modelId: string): boolean {
@@ -128,18 +156,15 @@ export class UsageLedger {
 
   /** Active subscription first, then the user's own plan column, then defaults. */
   planFor(userId: string): PlanLimits {
-    const columns = 'p.id, p.daily_token_limit, p.allowed_models_json'
+    type PlanRow = { id: string; daily_token_limit: number; allowed_models_json: string; monthly_budget_usd: number }
+    const columns = 'p.id, p.daily_token_limit, p.allowed_models_json, p.monthly_budget_usd'
     const row =
-      this.db.get<{ id: string; daily_token_limit: number; allowed_models_json: string }>(
+      this.db.get<PlanRow>(
         `SELECT ${columns} FROM subscriptions s JOIN plans p ON p.id = s.plan_id
          WHERE s.user_id = ? AND s.status = 'active'
          ORDER BY s.started_at DESC LIMIT 1`,
         userId,
-      ) ??
-      this.db.get<{ id: string; daily_token_limit: number; allowed_models_json: string }>(
-        `SELECT ${columns} FROM users u JOIN plans p ON p.id = u.plan WHERE u.id = ?`,
-        userId,
-      )
+      ) ?? this.db.get<PlanRow>(`SELECT ${columns} FROM users u JOIN plans p ON p.id = u.plan WHERE u.id = ?`, userId)
     if (!row) return { ...FALLBACK_PLAN, allowedModels: [] }
     let allowedModels: string[] = []
     try {
@@ -153,8 +178,103 @@ export class UsageLedger {
     return {
       planId: row.id,
       dailyTokenLimit: Number(row.daily_token_limit),
+      monthlyBudgetUsd: Number(row.monthly_budget_usd ?? 0),
       allowedModels,
     }
+  }
+
+  private spentBetween(userId: string, since: number): number {
+    const row = this.db.get<{ cost: number | null }>(
+      'SELECT SUM(cost_usd) AS cost FROM usage_events WHERE user_id = ? AND at >= ?',
+      userId,
+      since,
+    )
+    return Number(row?.cost ?? 0)
+  }
+
+  /**
+   * The user's monthly USD allotment: a per-user override wins over the plan's
+   * default. `period_start` is an admin reset anchor inside the current month.
+   */
+  budgetFor(userId: string, now = Date.now()): UserBudget {
+    const plan = this.planFor(userId)
+    const row = this.db.get<{ monthly_limit_usd: number | null; period_start: number | null }>(
+      'SELECT monthly_limit_usd, period_start FROM user_budgets WHERE user_id = ?',
+      userId,
+    )
+    const override = row?.monthly_limit_usd == null ? 0 : Number(row.monthly_limit_usd)
+    const limitUsd =
+      override > 0 ? override : plan.monthlyBudgetUsd > 0 ? plan.monthlyBudgetUsd : 0
+    const source: UserBudget['source'] =
+      override > 0 ? 'user' : plan.monthlyBudgetUsd > 0 ? 'plan' : 'none'
+    const monthStart = utcMonthStart(now)
+    const anchor = Number(row?.period_start ?? 0)
+    const periodStart = anchor > monthStart ? anchor : monthStart
+    const spentUsd = this.spentBetween(userId, periodStart)
+    return {
+      limitUsd,
+      source,
+      periodStart,
+      resetsAt: utcNextMonthStart(now),
+      spentUsd,
+      remainingUsd: limitUsd > 0 ? Math.max(0, limitUsd - spentUsd) : 0,
+    }
+  }
+
+  checkBudget(
+    userId: string,
+    now = Date.now(),
+  ): { ok: true; budget: UserBudget } | { ok: false; status: number; reason: string } {
+    const budget = this.budgetFor(userId, now)
+    if (budget.limitUsd > 0 && budget.remainingUsd <= 0) {
+      const resets = new Date(budget.resetsAt).toISOString().slice(0, 10)
+      return {
+        ok: false,
+        status: 402,
+        reason:
+          `Monthly budget reached: $${budget.spentUsd.toFixed(2)} of $${budget.limitUsd.toFixed(2)} used. ` +
+          `It resets on ${resets} (UTC); an administrator can raise the allotment under Admin → Users.`,
+      }
+    }
+    return { ok: true, budget }
+  }
+
+  /** null or 0 clears the override so the user inherits the plan allotment. */
+  setBudget(userId: string, limitUsd: number | null, adminId: string): void {
+    if (limitUsd === null || limitUsd <= 0) {
+      this.db.run('DELETE FROM user_budgets WHERE user_id = ?', userId)
+      return
+    }
+    this.db.run(
+      `INSERT INTO user_budgets (user_id, monthly_limit_usd, period_start, updated_at, updated_by)
+       VALUES (?, ?, NULL, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         monthly_limit_usd = excluded.monthly_limit_usd,
+         period_start = NULL,
+         updated_at = excluded.updated_at,
+         updated_by = excluded.updated_by`,
+      userId,
+      limitUsd,
+      Date.now(),
+      adminId,
+    )
+  }
+
+  /** Starts a fresh spending window without changing the limit. */
+  resetBudget(userId: string, adminId: string): void {
+    const now = Date.now()
+    this.db.run(
+      `INSERT INTO user_budgets (user_id, monthly_limit_usd, period_start, updated_at, updated_by)
+       VALUES (?, NULL, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         period_start = excluded.period_start,
+         updated_at = excluded.updated_at,
+         updated_by = excluded.updated_by`,
+      userId,
+      now,
+      now,
+      adminId,
+    )
   }
 
   tokensTodayFor(userId: string): number {

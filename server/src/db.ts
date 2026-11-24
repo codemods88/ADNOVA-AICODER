@@ -80,6 +80,21 @@ CREATE TABLE IF NOT EXISTS project_secrets (
 );
 `),
   },
+  {
+    version: 3,
+    name: 'per-user monthly budgets',
+    up: (db) =>
+      db.exec(`
+ALTER TABLE plans ADD COLUMN monthly_budget_usd REAL NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS user_budgets (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  monthly_limit_usd REAL,
+  period_start INTEGER,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT
+);
+`),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version

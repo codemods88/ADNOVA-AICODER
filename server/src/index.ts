@@ -398,6 +398,14 @@ async function main() {
     }),
     bus,
     runTools: ({ projectId, userId }) => ({
+      // Checked by the gateway before every model call in the run.
+      budget: (() => {
+        if (!userId) return undefined
+        const budget = usage.budgetFor(userId)
+        return budget.limitUsd > 0
+          ? { limitUsd: budget.limitUsd, spentUsd: budget.spentUsd }
+          : undefined
+      })(),
       saveArtifact: async (draft) => {
         const valid = validateArtifact(draft)
         if (!valid.ok) throw new Error(valid.error)
