@@ -26,6 +26,7 @@ import {
   forwardPreviewMessage,
 } from './preview'
 import { TerminalManager } from './terminal'
+import { deleteUserAccount } from './admin'
 import { UsageLedger } from './usage'
 import { createRoutes } from './routes'
 import { clientIp, errorResponse, json, readJson } from './http'
@@ -286,23 +287,18 @@ async function main() {
       }))
     },
     async deleteUser(id) {
-      const projects = db.all<{ id: string }>('SELECT id FROM projects WHERE owner_id = ?', id)
-      const runs = db.all<{ id: string; finished_at: number | null }>(
-        `SELECT r.id, r.finished_at FROM agent_runs r
-           JOIN projects p ON p.id = r.project_id
-          WHERE p.owner_id = ?`,
+      const removed = await deleteUserAccount(
+        {
+          db,
+          stopPreview: (projectId) => previews.stop(projectId),
+          trashWorkspace: (projectId) => workspaces.trash(projectId),
+          cancelRun: (runId) => {
+            orchestrator.cancel(runId)
+          },
+        },
         id,
       )
-      for (const run of runs) if (!run.finished_at) orchestrator.cancel(run.id)
-      for (const project of projects) {
-        await previews.stop(project.id).catch(() => undefined)
-        await workspaces.trash(project.id).catch(() => undefined)
-      }
-      db.transaction(() => {
-        for (const run of runs) db.run('DELETE FROM agent_events WHERE run_id = ?', run.id)
-        db.run('DELETE FROM users WHERE id = ?', id)
-      })
-      return { projects: projects.length }
+      return { projects: removed.projects }
     },
     async saveProvider(input) {
       const existing = db.get<{ api_key_enc: string | null; models_json: string }>(

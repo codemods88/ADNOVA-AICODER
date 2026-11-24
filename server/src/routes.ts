@@ -15,6 +15,7 @@ import {
   type RequestContext,
 } from './http'
 import { listTemplates } from './workspace'
+import { assertNotLastAdmin } from './admin'
 import type { AgentEvent } from '@adnova/core'
 
 interface AuthedCtx extends RequestContext {
@@ -172,16 +173,6 @@ export function createRoutes(app: App): Router {
       ...model,
       available: model.local || budgeted || keyed.has(model.providerId),
     }))
-  }
-
-  /** Refuses to remove the only remaining administrator. */
-  function assertNotLastAdmin(userId: string): void {
-    const target = app.db.get<{ role: string }>('SELECT role FROM users WHERE id = ?', userId)
-    if (target?.role !== 'admin') return
-    const total = app.db.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND disabled = 0",
-    )
-    if (Number(total?.n ?? 0) <= 1) throw new HttpError(400, 'At least one administrator must remain')
   }
 
   router.get('/api/auth/me', auth(async (ctx) => {
@@ -1040,7 +1031,7 @@ export function createRoutes(app: App): Router {
     if (ctx.params.id === ctx.user.id) throw new HttpError(400, 'You cannot change your own role')
     const target = app.db.get<{ role: string }>('SELECT role FROM users WHERE id = ?', ctx.params.id)
     if (!target) throw new HttpError(404, 'User not found')
-    if (body.role !== 'admin') assertNotLastAdmin(ctx.params.id)
+    if (body.role !== 'admin') assertNotLastAdmin(app.db, ctx.params.id)
     app.db.run('UPDATE users SET role = ? WHERE id = ?', body.role, ctx.params.id)
     app.audit(ctx.user.id, 'admin.role_changed', ctx.params.id, { role: body.role }, ctx.ip)
     return json({ ok: true })
@@ -1050,7 +1041,7 @@ export function createRoutes(app: App): Router {
     if (ctx.params.id === ctx.user.id) throw new HttpError(400, 'You cannot delete your own account')
     const target = app.auth.getUser(ctx.params.id)
     if (!target) throw new HttpError(404, 'User not found')
-    if (target.role === 'admin') assertNotLastAdmin(target.id)
+    if (target.role === 'admin') assertNotLastAdmin(app.db, target.id)
     const removed = await app.deleteUser(target.id)
     app.audit(ctx.user.id, 'user.deleted', target.id, { email: target.email, projects: removed.projects }, ctx.ip)
     return json({ ok: true, ...removed })

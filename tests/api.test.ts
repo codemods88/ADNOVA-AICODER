@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -421,6 +421,63 @@ describe('administration', () => {
     expect(removed.status).toBe(200)
     const after = await admin.request('/api/admin/users')
     expect((after.body.users as Array<{ id: string }>).some((u) => u.id === createdId)).toBe(false)
+  })
+
+  test('the remaining administrator cannot be deleted or demoted over HTTP', async () => {
+    const admin = await new Client().bootstrap()
+    const login = await admin.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'root@adnova.test', password: 'rootpassword123' },
+    })
+    expect(login.status).toBe(200)
+    const me = await admin.request('/api/auth/me')
+    const id = (me.body.user as { id: string }).id
+
+    const deleted = await admin.request(`/api/admin/users/${id}`, { method: 'DELETE' })
+    expect(deleted.status).toBe(400)
+    const demoted = await admin.request(`/api/admin/users/${id}/role`, {
+      method: 'POST',
+      body: { role: 'user' },
+    })
+    expect(demoted.status).toBe(400)
+
+    // The administrator still exists and still has admin access.
+    expect((await admin.request('/api/admin/overview')).status).toBe(200)
+  })
+
+  test('deleting a user removes their project and trashes its workspace', async () => {
+    const admin = await new Client().bootstrap()
+    await admin.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'root@adnova.test', password: 'rootpassword123' },
+    })
+    const user = await new Client().bootstrap()
+    const registered = await user.request('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'disposable@example.com', password: 'password1234' },
+    })
+    expect(registered.status).toBe(201)
+    const userId = registered.body.user.id as string
+    const project = await user.request('/api/projects', {
+      method: 'POST',
+      body: { name: 'Disposable project' },
+    })
+    const projectId = project.body.project.id as string
+    await user.request(`/api/projects/${projectId}/file`, {
+      method: 'PUT',
+      body: { path: 'note.txt', content: 'move me to trash\n' },
+    })
+
+    const removed = await admin.request(`/api/admin/users/${userId}`, { method: 'DELETE' })
+    expect(removed.status).toBe(200)
+
+    // The project row is gone and the workspace is in the trash directory.
+    expect((await admin.request(`/api/projects/${projectId}`)).status).toBe(404)
+    const trashed = (await readdir(join(dataDir, 'trash'))).filter((name) =>
+      name.startsWith(`${projectId}-`),
+    )
+    expect(trashed).toHaveLength(1)
+    expect(existsSync(join(dataDir, 'trash', trashed[0]!, 'note.txt'))).toBe(true)
   })
 
   test('non-admin users cannot read admin endpoints', async () => {
