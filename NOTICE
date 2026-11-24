@@ -6,18 +6,14 @@ This product includes software developed for the Codebuff project.
 AD NOVA AI CODER
 Copyright 2026 AD NOVA
 
-This product is an independent fork of the Codebuff/Freebuff repository
-(https://github.com/CodebuffAI/freebuff), Copyright 2025 Codebuff, licensed
-under the Apache License, Version 2.0. The upstream tree is preserved in this
-repository; the AD NOVA platform is implemented in the `adnova/` directory.
+Licensed under the Apache License, Version 2.0. AD NOVA AI CODER is an independent
+product and is not affiliated with, endorsed by, or an official release of any
+other project.
 
-AD NOVA AI CODER is not affiliated with, endorsed by, or an official product
-of Codebuff or Freebuff.
-
-Third-party components used by the AD NOVA platform:
+Third-party components used by AD NOVA AI CODER:
   React and React DOM  - MIT
   Monaco Editor        - MIT
-  xterm.js (xterm)     - MIT
+  xterm.js             - MIT
   Vite                 - MIT
   Electron             - MIT (desktop shell)
   Bun runtime          - MIT (not bundled)

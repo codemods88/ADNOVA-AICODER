@@ -1,27 +1,25 @@
 {
-  "extends": "./tsconfig.base.json",
   "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023", "DOM"],
+    "types": ["bun"],
+    "strict": true,
+    "noUncheckedIndexedAccess": false,
+    "noImplicitOverride": true,
+    "exactOptionalPropertyTypes": false,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowJs": false,
+    "resolveJsonModule": true,
+    "jsx": "react-jsx",
     "noEmit": true,
-    "baseUrl": ".",
     "paths": {
-      "@codebuff/common/*": ["./common/src/*"],
-      "@codebuff/evals/*": ["./evals/*"],
-      "@codebuff/sdk": ["./sdk/src/index.ts"],
-      "@codebuff/sdk/*": ["./sdk/*"],
-      "@codebuff/agent-runtime/*": ["./packages/agent-runtime/src/*"],
-      "@codebuff/llm-providers/*": ["./packages/llm-providers/src/*"],
-      "@codebuff/code-map/*": ["./packages/code-map/*"]
+      "@adnova/core": ["./core/src/index.ts"],
+      "@adnova/core/*": ["./core/src/*"]
     }
   },
-  "files": [],
-  "references": [
-    { "path": "./common" },
-    { "path": "./agents" },
-    { "path": "./sdk" },
-    { "path": "./cli" },
-    { "path": "./evals" },
-    { "path": "./packages/agent-runtime" },
-    { "path": "./packages/code-map" },
-    { "path": "./packages/llm-providers" }
-  ]
+  "include": ["core/src", "server/src", "cli/src", "tests", "scripts", "web/src"],
+  "exclude": ["node_modules", "web/dist", "desktop"]
 }

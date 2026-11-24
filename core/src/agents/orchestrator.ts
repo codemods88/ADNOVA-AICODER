@@ -1,0 +1,352 @@
+import { randomUUID } from 'node:crypto'
+import type { ModelGateway } from '../gateway'
+import type { CommandRunner } from '../runner'
+import type { TokenUsage } from '../types'
+import { EMPTY_USAGE, addUsage } from '../pricing'
+import { AgentRun } from './runtime'
+import { EventBus, ROLES, roleDescriptor } from './roles'
+import type { AgentRole } from './roles'
+
+export interface Subtask {
+  id: string
+  role: AgentRole
+  title: string
+  instructions: string
+  parallel: boolean
+  status: 'pending' | 'running' | 'success' | 'failed' | 'cancelled'
+  summary?: string
+}
+
+export interface OrchestratorRun {
+  id: string
+  projectId: string
+  workspace: string
+  task: string
+  status: 'planning' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled'
+  subtasks: Subtask[]
+  usage: TokenUsage
+  costUsd: number
+  model?: string
+  createdAt: number
+  finishedAt?: number
+}
+
+export interface OrchestratorOptions {
+  gateway: ModelGateway
+  /** A single runner, or a factory that confines commands to one project. */
+  runner: CommandRunner | ((projectId: string) => CommandRunner)
+  bus?: EventBus
+  maxParallel?: number
+  autoApprove?: boolean
+}
+
+const PLAN_PROMPT = `Return JSON only: {"summary": string, "subtasks": [{"role": string, "title": string, "instructions": string, "parallel": boolean}]}
+Choose roles from: research, planning, architecture, frontend, backend, database, coding, testing, debugging, security, documentation.
+Use one or two subtasks for small changes. Only mark a subtask parallel when it does not write files.`
+
+/**
+ * Coordinates specialist agents. Plans with the manager role, then executes
+ * subtasks. Write-capable tasks are serialised so two agents can never modify
+ * the workspace at the same time; read-only tasks may run in parallel.
+ */
+export class AgentOrchestrator {
+  readonly bus: EventBus
+  private runs = new Map<string, OrchestratorRun>()
+  private agents = new Map<string, AgentRun>()
+  private options: OrchestratorOptions
+
+  constructor(options: OrchestratorOptions) {
+    this.options = options
+    this.bus = options.bus ?? new EventBus()
+  }
+
+  getRun(runId: string): OrchestratorRun | undefined {
+    return this.runs.get(runId)
+  }
+
+  private runnerFor(projectId: string): CommandRunner {
+    const runner = this.options.runner
+    return typeof runner === 'function' ? runner(projectId) : runner
+  }
+
+  listRuns(): OrchestratorRun[] {
+    return [...this.runs.values()].sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  /** Agents currently working on one run (keys are `runId:subtaskId`). */
+  private agentsFor(runId: string): AgentRun[] {
+    const prefix = `${runId}:`
+    return [...this.agents.entries()]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([, agent]) => agent)
+  }
+
+  pause(runId: string): boolean {
+    const run = this.runs.get(runId)
+    if (!run) return false
+    run.status = 'paused'
+    for (const agent of this.agentsFor(runId)) agent.pause()
+    return true
+  }
+
+  resume(runId: string): boolean {
+    const run = this.runs.get(runId)
+    if (!run) return false
+    run.status = 'running'
+    for (const agent of this.agentsFor(runId)) agent.resume()
+    return true
+  }
+
+  cancel(runId: string): boolean {
+    const run = this.runs.get(runId)
+    if (!run) return false
+    run.status = 'cancelled'
+    for (const agent of this.agentsFor(runId)) agent.cancel()
+    for (const subtask of run.subtasks) {
+      if (subtask.status === 'pending' || subtask.status === 'running') {
+        subtask.status = 'cancelled'
+      }
+    }
+    return true
+  }
+
+  approve(runId: string, callId: string, approved: boolean): boolean {
+    return this.agentsFor(runId).some((agent) => agent.resolveApproval(callId, approved))
+  }
+
+  async plan(task: string, options: { model?: string; context?: string; signal?: AbortSignal } = {}): Promise<{
+    summary: string
+    subtasks: Subtask[]
+  }> {
+    const withIds = (raw: Array<Omit<Subtask, 'id' | 'status'>>): Subtask[] =>
+      raw.map((subtask) => ({
+        ...subtask,
+        id: `task_${randomUUID().slice(0, 8)}`,
+        parallel: subtask.parallel && !roleDescriptor(subtask.role).writesFiles,
+        status: 'pending',
+      }))
+    try {
+      const result = await this.options.gateway.complete({
+        model: options.model,
+        messages: [
+          { role: 'system', content: `${roleDescriptor('manager').systemPrompt}\n\n${PLAN_PROMPT}` },
+          {
+            role: 'user',
+            content: options.context
+              ? `${task}\n\n<project_context>\n${options.context}\n</project_context>`
+              : task,
+          },
+        ],
+        maxTokens: 1200,
+        temperature: 0.1,
+        signal: options.signal,
+      })
+      const parsed = parsePlan(result.text)
+      if (parsed && parsed.subtasks.length) {
+        return { summary: parsed.summary, subtasks: withIds(parsed.subtasks) }
+      }
+    } catch {
+      /* fall through to the deterministic single-agent plan */
+    }
+    return {
+      summary: 'Single coding task',
+      subtasks: withIds([
+        {
+          role: 'coding',
+          title: 'Implement the request',
+          instructions: task,
+          parallel: false,
+        },
+      ]),
+    }
+  }
+
+  /** Starts a run in the background and returns its handle immediately. */
+  start(options: {
+    projectId: string
+    workspace: string
+    task: string
+    model?: string
+    context?: string
+    signal?: AbortSignal
+  }): OrchestratorRun {
+    const run: OrchestratorRun = {
+      id: `arun_${randomUUID().slice(0, 12)}`,
+      projectId: options.projectId,
+      workspace: options.workspace,
+      task: options.task,
+      status: 'planning',
+      subtasks: [],
+      usage: EMPTY_USAGE,
+      costUsd: 0,
+      model: options.model,
+      createdAt: Date.now(),
+    }
+    this.runs.set(run.id, run)
+    void this.execute(run, options)
+    return run
+  }
+
+  private async execute(
+    run: OrchestratorRun,
+    options: { task: string; model?: string; context?: string; signal?: AbortSignal },
+  ): Promise<void> {
+    const signal = options.signal
+    try {
+      const plan = await this.plan(options.task, {
+        model: options.model,
+        context: options.context,
+        signal,
+      })
+      run.subtasks = plan.subtasks
+      run.status = 'running'
+      this.bus.emit({
+        type: 'task_started',
+        runId: run.id,
+        taskId: 'plan',
+        role: 'manager',
+        title: plan.summary,
+        at: Date.now(),
+      })
+
+      const summaries: string[] = []
+      const parallel = run.subtasks.filter((t) => t.parallel)
+      const sequential = run.subtasks.filter((t) => !t.parallel)
+
+      const runSubtask = async (subtask: Subtask): Promise<void> => {
+        if (run.status === 'cancelled') {
+          subtask.status = 'cancelled'
+          return
+        }
+        subtask.status = 'running'
+        this.bus.emit({
+          type: 'task_started',
+          runId: run.id,
+          taskId: subtask.id,
+          role: subtask.role,
+          title: subtask.title,
+          at: Date.now(),
+        })
+        const agent = new AgentRun({
+          role: subtask.role,
+          task: subtask.instructions,
+          workspace: run.workspace,
+          gateway: this.options.gateway,
+          model: options.model,
+          runner: this.runnerFor(run.projectId),
+          bus: this.bus,
+          signal,
+          autoApprove: this.options.autoApprove,
+          taskId: subtask.id,
+          runId: `${run.id}:${subtask.id}`,
+          eventRunId: run.id,
+          emitRunFinished: false,
+          context: [options.context, summaries.length ? `Progress so far:\n${summaries.join('\n')}` : '']
+            .filter(Boolean)
+            .join('\n\n'),
+        })
+        this.agents.set(`${run.id}:${subtask.id}`, agent)
+        const result = await agent.run()
+        subtask.status = result.status
+        subtask.summary = result.summary
+        run.usage = addUsage(run.usage, result.usage)
+        run.costUsd += result.costUsd
+        if (result.summary) summaries.push(`${subtask.role} (${subtask.title}): ${result.summary.slice(0, 500)}`)
+        this.bus.emit({
+          type: 'task_finished',
+          runId: run.id,
+          taskId: subtask.id,
+          role: subtask.role,
+          status: eventStatus(subtask.status),
+          summary: result.summary,
+          at: Date.now(),
+        })
+      }
+
+      const limit = Math.max(1, Math.min(this.options.maxParallel ?? 2, 4))
+      const cancelledNow = () => run.status === 'cancelled'
+      for (let i = 0; i < parallel.length; i += limit) {
+        if (cancelledNow()) break
+        await Promise.all(parallel.slice(i, i + limit).map(runSubtask))
+      }
+      for (const subtask of sequential) {
+        if (cancelledNow()) break
+        await runSubtask(subtask)
+      }
+
+      const failed = run.subtasks.some((t) => t.status === 'failed')
+      const cancelled = cancelledNow() || run.subtasks.some((t) => t.status === 'cancelled')
+      run.status = cancelled ? 'cancelled' : failed ? 'failed' : 'success'
+      run.finishedAt = Date.now()
+      this.bus.emit({
+        type: 'run_finished',
+        runId: run.id,
+        status: eventStatus(run.status),
+        summary:
+          run.status === 'success'
+            ? summaries.join('\n') || 'Completed'
+            : 'One or more agent tasks did not complete. Inspect the activity log for details.',
+        at: Date.now(),
+      })
+    } catch (err) {
+      run.status = 'failed'
+      run.finishedAt = Date.now()
+      this.bus.emit({
+        type: 'error',
+        runId: run.id,
+        message: err instanceof Error ? err.message : String(err),
+        fatal: true,
+        at: Date.now(),
+      })
+      this.bus.emit({
+        type: 'run_finished',
+        runId: run.id,
+        status: 'failed',
+        summary: err instanceof Error ? err.message : String(err),
+        at: Date.now(),
+      })
+    } finally {
+      for (const [key] of this.agents) {
+        if (key.startsWith(`${run.id}:`)) this.agents.delete(key)
+      }
+    }
+  }
+}
+
+function eventStatus(status: Subtask['status'] | OrchestratorRun['status']): 'success' | 'failed' | 'cancelled' {
+  return status === 'success' ? 'success' : status === 'cancelled' ? 'cancelled' : 'failed'
+}
+
+function parsePlan(
+  text: string,
+): { summary: string; subtasks: Array<Omit<Subtask, 'id' | 'status'>> } | null {
+  const cleaned = text
+    .replace(/^```(?:json)?/i, '')
+    .replace(/```$/, '')
+    .trim()
+  const start = cleaned.indexOf('{')
+  const end = cleaned.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  let parsed: any
+  try {
+    parsed = JSON.parse(cleaned.slice(start, end + 1))
+  } catch {
+    return null
+  }
+  const rawSubtasks = Array.isArray(parsed.subtasks) ? parsed.subtasks : []
+  const subtasks: Array<Omit<Subtask, 'id' | 'status'>> = []
+  for (const raw of rawSubtasks.slice(0, 8)) {
+    const role = String(raw?.role ?? 'coding') as AgentRole
+    if (!(role in ROLES)) continue
+    const instructions = String(raw?.instructions ?? raw?.title ?? '').trim()
+    if (!instructions) continue
+    subtasks.push({
+      role,
+      title: String(raw?.title ?? role),
+      instructions,
+      parallel: Boolean(raw?.parallel),
+    })
+  }
+  if (!subtasks.length) return null
+  return { summary: String(parsed.summary ?? 'Plan'), subtasks }
+}

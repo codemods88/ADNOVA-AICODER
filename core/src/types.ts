@@ -1,0 +1,134 @@
+/** Shared domain types for the AD NOVA model gateway and agent runtime. */
+
+export type ChatRole = 'system' | 'user' | 'assistant' | 'tool'
+
+export interface ToolCall {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
+
+export interface ChatMessage {
+  role: ChatRole
+  content: string
+  tool_calls?: ToolCall[]
+  tool_call_id?: string
+  name?: string
+}
+
+export interface JsonSchemaProperty {
+  type?: string
+  description?: string
+  enum?: string[]
+  items?: JsonSchemaProperty
+  default?: unknown
+}
+
+export interface ToolDefinition {
+  name: string
+  description: string
+  parameters: {
+    type: 'object'
+    properties: Record<string, JsonSchemaProperty>
+    required?: string[]
+  }
+}
+
+export interface TokenUsage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+}
+
+export interface ChatChunk {
+  /** Text delta produced by the model. */
+  delta?: string
+  /** Tool calls emitted by the model (complete, not partial). */
+  toolCalls?: ToolCall[]
+  usage?: TokenUsage
+  finishReason?: string
+}
+
+export interface ChatRequest {
+  model: string
+  messages: ChatMessage[]
+  tools?: ToolDefinition[]
+  temperature?: number
+  maxTokens?: number
+  signal?: AbortSignal
+}
+
+export type ProviderKind = 'ollama' | 'openai' | 'anthropic' | 'mock'
+
+export interface ModelInfo {
+  /** Stable id used by clients, e.g. "ollama:qwen2.5-coder:7b". */
+  id: string
+  providerId: string
+  /** Name passed to the provider API. */
+  name: string
+  label: string
+  contextWindow: number
+  /** USD per 1M prompt tokens. 0 for local inference. */
+  inputPerMTokens: number
+  /** USD per 1M completion tokens. 0 for local inference. */
+  outputPerMTokens: number
+  local: boolean
+  supportsTools: boolean
+  /** Free-tier note shown in the UI. */
+  note?: string
+}
+
+export interface ProviderConfig {
+  id: string
+  kind: ProviderKind
+  label: string
+  baseUrl: string
+  /** Present only in memory; encrypted before persistence. */
+  apiKey?: string
+  enabled: boolean
+  /** Models this provider exposes. */
+  models?: Array<
+    Partial<ModelInfo> & { name: string; label?: string }
+  >
+  headers?: Record<string, string>
+}
+
+export interface ProviderHealth {
+  providerId: string
+  ok: boolean
+  detail?: string
+  latencyMs?: number
+  checkedAt: number
+}
+
+export interface Provider {
+  readonly id: string
+  readonly kind: ProviderKind
+  readonly label: string
+  readonly baseUrl: string
+  /** True when an API key is attached to this provider. */
+  readonly hasKey: boolean
+  /** Streams a chat completion. Must throw on transport/provider errors. */
+  chat(request: ChatRequest): AsyncGenerator<ChatChunk, void, unknown>
+  listModels(): Promise<string[]>
+  health(): Promise<ProviderHealth>
+}
+
+export class GatewayError extends Error {
+  constructor(
+    message: string,
+    readonly code:
+      | 'no_provider'
+      | 'provider_error'
+      | 'rate_limited'
+      | 'timeout'
+      | 'spend_limit'
+      | 'context_overflow'
+      | 'aborted',
+    readonly retryable = false,
+    readonly providerId?: string,
+  ) {
+    super(message)
+    this.name = 'GatewayError'
+  }
+}

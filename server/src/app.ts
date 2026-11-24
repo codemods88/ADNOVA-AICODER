@@ -1,0 +1,50 @@
+import type { AppConfig } from '@adnova/core'
+import type { Db } from './db'
+import type { AuthService } from './auth'
+import type { WorkspaceManager } from './workspace'
+import type { GitService } from './git'
+import type { PreviewManager } from './preview'
+import type { TerminalManager } from './terminal'
+import type { UsageLedger } from './usage'
+import type { AgentOrchestrator, AgentEvent, ModelGateway, ProviderConfig } from '@adnova/core'
+
+export type SseSink = (event: AgentEvent) => void
+
+export interface App {
+  config: AppConfig
+  db: Db
+  auth: AuthService
+  workspaces: WorkspaceManager
+  git: GitService
+  previews: PreviewManager
+  terminals: TerminalManager
+  usage: UsageLedger
+  orchestrator: AgentOrchestrator
+  getGateway(): ModelGateway
+  reloadProviders(): Promise<void>
+  providerViews(): Array<{
+    id: string
+    kind: string
+    label: string
+    baseUrl: string
+    enabled: boolean
+    hasKey: boolean
+    models: Array<{ name: string; id: string; contextWindow: number; local: boolean }>
+  }>
+  saveProvider(input: {
+    id: string
+    kind: ProviderConfig['kind']
+    label: string
+    baseUrl: string
+    apiKey?: string
+    enabled?: boolean
+    models?: Array<{ name: string; contextWindow?: number; inputPerMTokens?: number; outputPerMTokens?: number }>
+  }): Promise<void>
+  removeProvider(id: string): Promise<void>
+  /** Removes a user, their workspaces and their project data (admin only). */
+  deleteUser(id: string): Promise<{ projects: number }>
+  subscribe(runId: string, sink: SseSink): () => void
+  publish(event: AgentEvent): void
+  activity(projectId: string, userId: string | null, action: string, detail: string): void
+  audit(actorId: string | null, action: string, target?: string, detail?: unknown, ip?: string): void
+}

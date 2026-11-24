@@ -1,0 +1,378 @@
+import { useCallback, useEffect, useState } from 'react'
+import { ApiError, api, formatMoney, formatTokens, type MeResponse } from '../api'
+import type { Theme } from '../App'
+import { MoonIcon, RefreshIcon, SunIcon } from '../components/Icons'
+
+interface ProviderView {
+  id: string
+  kind: string
+  label: string
+  baseUrl: string
+  enabled: boolean
+  hasKey: boolean
+  models: Array<{ name: string; id: string; contextWindow: number; local: boolean }>
+}
+
+interface UsageSummary {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  costUsd: number
+  runs: number
+  byModel: Array<{ modelId: string; tokens: number; costUsd: number; calls: number }>
+  byDay: Array<{ day: string; tokens: number; costUsd: number }>
+  dailyTokenLimit: number
+  tokensToday: number
+}
+
+export function SettingsScreen({
+  me,
+  theme,
+  setTheme,
+  notify,
+  onChanged,
+}: {
+  me: MeResponse
+  theme: Theme
+  setTheme: (theme: Theme) => void
+  notify: (message: string, kind?: 'ok' | 'err') => void
+  onChanged: () => Promise<MeResponse>
+}) {
+  const [name, setName] = useState(me.user.name)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [nextPassword, setNextPassword] = useState('')
+  const [tokens, setTokens] = useState<Array<{ id: string; name: string; prefix: string; created_at: number; last_used_at: number | null }>>([])
+  const [issuedToken, setIssuedToken] = useState<string | null>(null)
+  const [providers, setProviders] = useState<ProviderView[]>([])
+  const [usage, setUsage] = useState<UsageSummary | null>(null)
+  const [health, setHealth] = useState<Record<string, string>>({})
+  const [providerForm, setProviderForm] = useState({ id: 'ollama-remote', kind: 'ollama', label: 'Ollama (remote)', baseUrl: 'http://192.168.1.50:11434', apiKey: '', models: 'qwen2.5-coder:7b' })
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const [tokenData, providerData, usageData] = await Promise.all([
+        api<{ tokens: typeof tokens }>('/api/auth/tokens'),
+        api<{ providers: ProviderView[] }>('/api/providers'),
+        api<{ summary: UsageSummary }>('/api/usage'),
+      ])
+      setTokens(tokenData.tokens)
+      setProviders(providerData.providers)
+      setUsage(usageData.summary)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not load settings', 'err')
+    }
+  }, [notify])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const saveProfile = async (event: React.FormEvent) => {
+    event.preventDefault()
+    try {
+      await api('/api/auth/profile', { method: 'PATCH', body: { name } })
+      await onChanged()
+      notify('Profile updated')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update profile', 'err')
+    }
+  }
+
+  const changePassword = async (event: React.FormEvent) => {
+    event.preventDefault()
+    try {
+      await api('/api/auth/password', { method: 'POST', body: { current: currentPassword, next: nextPassword } })
+      setCurrentPassword('')
+      setNextPassword('')
+      notify('Password changed. Sign in again on your other devices.')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not change the password', 'err')
+    }
+  }
+
+  const createToken = async () => {
+    try {
+      const data = await api<{ token: string }>('/api/auth/tokens', {
+        method: 'POST',
+        body: { name: 'CLI token' },
+      })
+      setIssuedToken(data.token)
+      notify('API token created — copy it now, it is not shown again')
+      await load()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not create a token', 'err')
+    }
+  }
+
+  const revoke = async (id: string) => {
+    try {
+      await api(`/api/auth/tokens/${id}`, { method: 'DELETE' })
+      await load()
+      notify('Token revoked')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not revoke the token', 'err')
+    }
+  }
+
+  const testProvider = async (id: string) => {
+    setHealth((current) => ({ ...current, [id]: 'testing…' }))
+    try {
+      const data = await api<{ health: { ok: boolean; detail?: string; latencyMs?: number } | null }>(
+        `/api/providers/${id}/test`,
+        { method: 'POST', body: {} },
+      )
+      setHealth((current) => ({
+        ...current,
+        [id]: data.health
+          ? `${data.health.ok ? 'OK' : 'FAILED'} · ${data.health.detail ?? ''} ${data.health.latencyMs ? `(${data.health.latencyMs}ms)` : ''}`
+          : 'No health result',
+      }))
+    } catch (err) {
+      setHealth((current) => ({ ...current, [id]: err instanceof Error ? err.message : 'failed' }))
+    }
+  }
+
+  const addProvider = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      await api('/api/providers', {
+        method: 'POST',
+        body: {
+          id: providerForm.id,
+          kind: providerForm.kind,
+          label: providerForm.label,
+          baseUrl: providerForm.baseUrl,
+          apiKey: providerForm.apiKey || undefined,
+          models: providerForm.models
+            .split(',')
+            .map((model) => model.trim())
+            .filter(Boolean)
+            .map((model) => ({ name: model })),
+        },
+      })
+      setProviderForm((current) => ({ ...current, apiKey: '' }))
+      await load()
+      await onChanged()
+      notify('Provider saved')
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Could not save the provider', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <div>
+          <h1>Settings</h1>
+          <p>Account, model providers, API tokens and usage for this AD NOVA instance.</p>
+        </div>
+        <div className="row">
+          <button className="btn" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+            {theme === 'dark' ? <SunIcon /> : <MoonIcon />} {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+          </button>
+          <button className="btn" onClick={() => void load()}><RefreshIcon /> Refresh</button>
+        </div>
+      </div>
+
+      {issuedToken && (
+        <div className="alert alert-ok" style={{ marginBottom: 16 }}>
+          <div style={{ minWidth: 0 }}>
+            <strong>Copy this API token now</strong>
+            <div className="mono" style={{ wordBreak: 'break-all', marginTop: 4 }}>{issuedToken}</div>
+            <button className="btn btn-sm" style={{ marginTop: 8 }} onClick={() => setIssuedToken(null)}>Dismiss</button>
+          </div>
+        </div>
+      )}
+
+      <div className="two-col">
+        <section className="card panel-pad">
+          <h2 style={{ margin: '0 0 12px', fontSize: 16 }}>Profile</h2>
+          <form onSubmit={saveProfile}>
+            <div className="field">
+              <label className="label" htmlFor="display-name">Display name</label>
+              <input id="display-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
+            </div>
+            <div className="field">
+              <label className="label">Email</label>
+              <input className="input" value={me.user.email} disabled />
+            </div>
+            <div className="row-between">
+              <span className="badge badge-accent">{me.user.role}</span>
+              <button className="btn btn-primary btn-sm" type="submit">Save profile</button>
+            </div>
+          </form>
+
+          <h2 style={{ margin: '22px 0 12px', fontSize: 16 }}>Password</h2>
+          <form onSubmit={changePassword}>
+            <div className="field">
+              <label className="label" htmlFor="current-password">Current password</label>
+              <input id="current-password" className="input" type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} autoComplete="current-password" />
+            </div>
+            <div className="field">
+              <label className="label" htmlFor="next-password">New password</label>
+              <input id="next-password" className="input" type="password" value={nextPassword} onChange={(e) => setNextPassword(e.target.value)} autoComplete="new-password" minLength={10} />
+            </div>
+            <button className="btn btn-sm" type="submit" disabled={!currentPassword || nextPassword.length < 10}>
+              Change password
+            </button>
+          </form>
+        </section>
+
+        <section className="card panel-pad">
+          <div className="row-between" style={{ marginBottom: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 16 }}>Usage</h2>
+            <span className="badge">{formatMoney(me.spentUsd)} spent</span>
+          </div>
+          {usage ? (
+            <>
+              <div className="stat-grid" style={{ marginBottom: 12 }}>
+                <div className="stat">
+                  <div className="k">Tokens (14d)</div>
+                  <div className="v">{formatTokens(usage.totalTokens)}</div>
+                </div>
+                <div className="stat">
+                  <div className="k">Today</div>
+                  <div className="v">{formatTokens(usage.tokensToday)}</div>
+                  <div className="hint" style={{ marginTop: 2 }}>limit {formatTokens(usage.dailyTokenLimit)}</div>
+                </div>
+                <div className="stat">
+                  <div className="k">Runs</div>
+                  <div className="v">{usage.runs}</div>
+                </div>
+              </div>
+              <div className="bar-chart" aria-label="Daily token usage">
+                {usage.byDay.length === 0 && <span className="dim" style={{ fontSize: 12 }}>No usage recorded yet.</span>}
+                {usage.byDay.map((day) => {
+                  const max = Math.max(...usage.byDay.map((d) => d.tokens), 1)
+                  return (
+                    <div
+                      key={day.day}
+                      className="bar"
+                      style={{ height: `${Math.max(4, (day.tokens / max) * 100)}%` }}
+                      title={`${day.day}: ${day.tokens.toLocaleString()} tokens · ${formatMoney(day.costUsd)}`}
+                    />
+                  )
+                })}
+              </div>
+              <div style={{ marginTop: 12 }}>
+                {usage.byModel.slice(0, 5).map((row) => (
+                  <div className="kv" key={row.modelId}>
+                    <span className="k mono">{row.modelId}</span>
+                    <span className="v">{formatTokens(row.tokens)} · {formatMoney(row.costUsd)}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p className="dim">Loading usage…</p>
+          )}
+          <div className="alert alert-warn" style={{ marginTop: 14 }}>
+            <span>
+              Hard spending limit: {formatMoney(me.spendLimitUsd)}. Cloud models become available
+              when their provider has an API key; when a limit above zero is set it caps total
+              spend. Set <code className="mono">ADNOVA_SPEND_LIMIT_USD</code> to add a cap.
+            </span>
+          </div>
+        </section>
+      </div>
+
+      <h2 className="section-title">Model providers</h2>
+      <section className="card panel-pad">
+        <table className="table">
+          <thead>
+            <tr><th>Provider</th><th>Kind</th><th>Endpoint</th><th>Models</th><th>Key</th><th>Health</th></tr>
+          </thead>
+          <tbody>
+            {providers.map((provider) => (
+              <tr key={provider.id}>
+                <td>{provider.label}</td>
+                <td><span className="badge">{provider.kind}</span></td>
+                <td className="mono">{provider.baseUrl}</td>
+                <td className="mono">{provider.models.map((m) => m.name).join(', ') || '—'}</td>
+                <td>{provider.hasKey ? <span className="badge badge-ok">configured</span> : <span className="badge">none</span>}</td>
+                <td>
+                  <button className="btn btn-sm" onClick={() => void testProvider(provider.id)}>Test</button>
+                  <div className="hint" style={{ marginTop: 4, maxWidth: 260 }}>{health[provider.id] ?? ''}</div>
+                </td>
+              </tr>
+            ))}
+            {providers.length === 0 && (
+              <tr><td colSpan={6} className="dim">No providers configured.</td></tr>
+            )}
+          </tbody>
+        </table>
+
+        {me.user.role === 'admin' ? (
+          <form onSubmit={addProvider} style={{ marginTop: 18 }}>
+            <h3 style={{ fontSize: 14, margin: '0 0 10px' }}>Add or update a provider</h3>
+            <div className="two-col">
+              <div>
+                <div className="field">
+                  <label className="label" htmlFor="provider-id">Provider id</label>
+                  <input id="provider-id" className="input" value={providerForm.id} onChange={(e) => setProviderForm({ ...providerForm, id: e.target.value })} required />
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="provider-kind">Kind</label>
+                  <select id="provider-kind" className="select" value={providerForm.kind} onChange={(e) => setProviderForm({ ...providerForm, kind: e.target.value })}>
+                    <option value="ollama">Ollama (local/self-hosted)</option>
+                    <option value="openai">OpenAI-compatible</option>
+                    <option value="anthropic">Anthropic</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="provider-base">Base URL</label>
+                  <input id="provider-base" className="input" value={providerForm.baseUrl} onChange={(e) => setProviderForm({ ...providerForm, baseUrl: e.target.value })} required />
+                </div>
+              </div>
+              <div>
+                <div className="field">
+                  <label className="label" htmlFor="provider-label">Label</label>
+                  <input id="provider-label" className="input" value={providerForm.label} onChange={(e) => setProviderForm({ ...providerForm, label: e.target.value })} />
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="provider-key">API key (optional)</label>
+                  <input id="provider-key" className="input" type="password" value={providerForm.apiKey} onChange={(e) => setProviderForm({ ...providerForm, apiKey: e.target.value })} placeholder="Stored encrypted with AES-256-GCM" autoComplete="off" />
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="provider-models">Models (comma separated)</label>
+                  <input id="provider-models" className="input" value={providerForm.models} onChange={(e) => setProviderForm({ ...providerForm, models: e.target.value })} />
+                  <p className="hint">Electric M10 GPU? 7B–14B coder models fit in 8 GB of Tesla M10 memory; see MODEL_PROVIDERS.md.</p>
+                </div>
+              </div>
+            </div>
+            <button className="btn btn-primary btn-sm" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save provider'}</button>
+          </form>
+        ) : (
+          <p className="hint" style={{ marginTop: 14 }}>Administrators can add providers. Ask an admin to configure one.</p>
+        )}
+      </section>
+
+      <h2 className="section-title">API tokens</h2>
+      <section className="card panel-pad">
+        <p className="dim" style={{ marginTop: 0, fontSize: 12.5 }}>
+          Use a token with the <code className="mono">adnova</code> CLI: <code className="mono">adnova login --token …</code>
+        </p>
+        <table className="table">
+          <thead><tr><th>Name</th><th>Prefix</th><th>Created</th><th>Last used</th><th /></tr></thead>
+          <tbody>
+            {tokens.map((token) => (
+              <tr key={token.id}>
+                <td>{token.name}</td>
+                <td className="mono">{token.prefix}…</td>
+                <td>{new Date(token.created_at).toLocaleDateString()}</td>
+                <td>{token.last_used_at ? new Date(token.last_used_at).toLocaleString() : 'never'}</td>
+                <td><button className="btn btn-sm btn-danger" onClick={() => void revoke(token.id)}>Revoke</button></td>
+              </tr>
+            ))}
+            {tokens.length === 0 && <tr><td colSpan={5} className="dim">No tokens yet.</td></tr>}
+          </tbody>
+        </table>
+        <button className="btn btn-sm" onClick={() => void createToken()} style={{ marginTop: 12 }}>Create token</button>
+      </section>
+    </div>
+  )
+}

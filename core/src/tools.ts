@@ -1,0 +1,485 @@
+import { existsSync, statSync } from 'node:fs'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, relative } from 'node:path'
+import type { ToolCall, ToolDefinition } from './types'
+import { PathViolationError, classifyCommand, findSecrets, resolveInside } from './safety'
+import type { CommandRunner } from './runner'
+
+export interface ToolRequest {
+  runId?: string
+  taskId?: string
+  callId: string
+  name: string
+  args: Record<string, unknown>
+  reason: string
+}
+
+export interface ToolHost {
+  workspace: string
+  runner: CommandRunner
+  /** Ask the user to approve a risky tool call. Resolves false when denied. */
+  requestApproval(request: ToolRequest): Promise<boolean>
+  signal?: AbortSignal
+  /** Optional extra protection: refuse writes to these path prefixes. */
+  protectedPaths?: string[]
+  /** Run id used for approval bookkeeping. */
+  runIdForApproval?: () => string
+}
+
+export interface ToolOutcome {
+  ok: boolean
+  output: string
+  /** Set when the call was blocked by policy rather than failing. */
+  blocked?: boolean
+  denied?: boolean
+}
+
+export const MAX_READ_BYTES = 256 * 1024
+const MAX_TREE_ENTRIES = 4000
+const SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  '.next',
+  'target',
+  'vendor',
+  '.cache',
+  '__pycache__',
+])
+
+const TOOLS: ToolDefinition[] = [
+  {
+    name: 'list_files',
+    description:
+      'List files and directories in the workspace. Use "." for the workspace root.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative directory path', default: '.' },
+        depth: { type: 'string', description: 'Max depth (1-4)', default: '2' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'read_file',
+    description:
+      'Read a UTF-8 text file from the workspace. Output is truncated for very large files.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative file path' },
+        startLine: { type: 'string', description: 'First line (1-based), optional' },
+        endLine: { type: 'string', description: 'Last line, optional' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'write_file',
+    description:
+      'Create a file or replace its full contents. Parent directories are created. Overwrites require approval.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative file path' },
+        content: { type: 'string', description: 'Full file contents' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'replace_in_file',
+    description:
+      'Replace an exact, unique snippet in a file. Fails if the snippet is missing or appears more than once.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative file path' },
+        search: { type: 'string', description: 'Exact text to replace' },
+        replace: { type: 'string', description: 'Replacement text' },
+      },
+      required: ['path', 'search', 'replace'],
+    },
+  },
+  {
+    name: 'delete_file',
+    description: 'Delete a file or empty directory. Always requires user approval.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Relative path' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'search',
+    description:
+      'Search file contents with a regular expression across the workspace (ripgrep-compatible).',
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: 'Regular expression' },
+        glob: { type: 'string', description: 'Optional file glob, e.g. "*.ts"' },
+      },
+      required: ['pattern'],
+    },
+  },
+  {
+    name: 'run_command',
+    description:
+      'Run a shell command in the workspace (builds, tests, installs). Destructive commands require approval.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Shell command' },
+        timeoutMs: { type: 'string', description: 'Timeout in ms (default 120000)' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'git',
+    description:
+      'Run a read-oriented git command (status, diff, log, add, commit). Pushing requires approval.',
+    parameters: {
+      type: 'object',
+      properties: {
+        args: { type: 'string', description: 'Arguments after "git", e.g. "status --short"' },
+      },
+      required: ['args'],
+    },
+  },
+]
+
+export function toolDefinitions(): ToolDefinition[] {
+  return TOOLS
+}
+
+export function stringArg(args: Record<string, unknown>, key: string): string {
+  const value = args[key]
+  if (value === undefined || value === null) return ''
+  return typeof value === 'string' ? value : String(value)
+}
+
+export class ToolRegistry {
+  private locks = new Map<string, Promise<void>>()
+
+  definitions(): ToolDefinition[] {
+    return TOOLS
+  }
+
+  /** Static policy check used by the UI before execution. */
+  approvalReason(name: string, args: Record<string, unknown>, exists = (p: string) => existsSync(p)): string | null {
+    if (name === 'delete_file') return 'Deleting files is irreversible'
+    if (name === 'run_command') {
+      const verdict = classifyCommand(stringArg(args, 'command'))
+      if (!verdict.allowed) return verdict.reason ?? 'Blocked by policy'
+      return verdict.requiresApproval ? verdict.reason ?? 'Risky command' : null
+    }
+    if (name === 'git') {
+      const gitArgs = stringArg(args, 'args')
+      if (/\bpush\b|\breset\s+--hard\b|\bclean\s+-[a-zA-Z]*f/.test(gitArgs)) {
+        return `git ${gitArgs} changes shared state`
+      }
+      return null
+    }
+    if (name === 'write_file' && args.path) {
+      return null // overwrite protection is handled at execution time
+    }
+    return null
+  }
+
+  async execute(call: ToolCall, host: ToolHost): Promise<ToolOutcome> {
+    let args: Record<string, unknown> = {}
+    try {
+      args = call.function.arguments ? JSON.parse(call.function.arguments) : {}
+    } catch {
+      return { ok: false, output: `Invalid JSON arguments for tool "${call.function.name}"` }
+    }
+    const name = call.function.name
+    const definition = TOOLS.find((t) => t.name === name)
+    if (!definition) return { ok: false, output: `Unknown tool "${name}"` }
+
+    const blocks = host.protectedPaths ?? []
+    try {
+      if (name === 'run_command') {
+        const command = stringArg(args, 'command')
+        const verdict = classifyCommand(command)
+        if (!verdict.allowed) {
+          return { ok: false, blocked: true, output: verdict.reason ?? 'Blocked by policy' }
+        }
+        if (verdict.requiresApproval) {
+          const approved = await host.requestApproval({
+            runId: host.runIdForApproval?.(),
+            callId: call.id,
+            name,
+            args,
+            reason: verdict.reason ?? 'Risky command',
+          })
+          if (!approved) {
+            return { ok: false, denied: true, output: 'User denied this command.' }
+          }
+        }
+        const result = await host.runner.run(command, {
+          cwd: host.workspace,
+          timeoutMs: Number(stringArg(args, 'timeoutMs') || 120_000),
+          signal: host.signal,
+          env: { CI: '1', TERM: 'dumb' },
+        })
+        const body = [
+          result.stdout.trim(),
+          result.stderr.trim() ? `stderr:\n${result.stderr.trim()}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+        return {
+          ok: result.exitCode === 0,
+          output: `exit=${result.exitCode}${result.timedOut ? ' (timed out)' : ''}\n${body || '(no output)'}`,
+        }
+      }
+
+      const path = stringArg(args, 'path')
+      const absolute = path ? resolveInside(host.workspace, path) : host.workspace
+      if (blocks.some((prefix) => relative(host.workspace, absolute).startsWith(prefix))) {
+        return { ok: false, blocked: true, output: `Path "${path}" is protected` }
+      }
+
+      switch (name) {
+        case 'list_files': {
+          const depth = Math.min(4, Math.max(1, Number(stringArg(args, 'depth') || 2)))
+          const entries: string[] = []
+          await walk(absolute, host.workspace, depth, entries, 0)
+          return {
+            ok: true,
+            output: entries.length ? entries.join('\n') : '(empty directory)',
+          }
+        }
+        case 'read_file': {
+          const info = await stat(absolute)
+          if (info.isDirectory()) return { ok: false, output: `${path} is a directory` }
+          if (info.size > MAX_READ_BYTES) {
+            const handle = await readFile(absolute)
+            const text = handle.subarray(0, MAX_READ_BYTES).toString('utf8')
+            return { ok: true, output: `${text}\n[truncated at ${MAX_READ_BYTES} bytes]` }
+          }
+          let text = await readFile(absolute, 'utf8')
+          const start = Number(stringArg(args, 'startLine') || 0)
+          const end = Number(stringArg(args, 'endLine') || 0)
+          if (start || end) {
+            const lines = text.split('\n')
+            const from = start ? Math.max(1, start) : 1
+            const to = end ? Math.min(lines.length, end) : lines.length
+            text = lines.slice(from - 1, to).join('\n')
+          }
+          return { ok: true, output: text }
+        }
+        case 'write_file': {
+          const content = stringArg(args, 'content')
+          const secrets = findSecrets(content)
+          const existed = existsSync(absolute)
+          if (secrets.length) {
+            return {
+              ok: false,
+              blocked: true,
+              output: `Refusing to write what looks like credentials (${secrets.join(', ')}). Ask the user to supply secrets through environment variables.`,
+            }
+          }
+          if (existed) {
+            const approved = await host.requestApproval({
+              runId: host.runIdForApproval?.(),
+              callId: call.id,
+              name,
+              args,
+              reason: `Overwrite existing file ${path}`,
+            })
+            if (!approved) return { ok: false, denied: true, output: 'User denied the overwrite.' }
+          }
+          await withLock(this.locks, absolute, async () => {
+            await mkdir(dirname(absolute), { recursive: true })
+            await writeFile(absolute, content, 'utf8')
+          })
+          return {
+            ok: true,
+            output: `${existed ? 'Updated' : 'Created'} ${path} (${content.length} bytes)`,
+          }
+        }
+        case 'replace_in_file': {
+          const search = stringArg(args, 'search')
+          const replace = stringArg(args, 'replace')
+          if (!search) return { ok: false, output: 'search must not be empty' }
+          return withLock(this.locks, absolute, async () => {
+            const current = await readFile(absolute, 'utf8')
+            const count = current.split(search).length - 1
+            if (count === 0) return { ok: false, output: `Snippet not found in ${path}` }
+            if (count > 1) {
+              return {
+                ok: false,
+                output: `Snippet appears ${count} times in ${path}; include more context to make it unique.`,
+              }
+            }
+            const next = current.replace(search, replace)
+            const secrets = findSecrets(next)
+            if (secrets.length) {
+              return {
+                ok: false,
+                blocked: true,
+                output: `Refusing to write credentials (${secrets.join(', ')}) into ${path}.`,
+              }
+            }
+            await writeFile(absolute, next, 'utf8')
+            return { ok: true, output: `Replaced 1 occurrence in ${path}` }
+          })
+        }
+        case 'delete_file': {
+          const approved = await host.requestApproval({
+            runId: host.runIdForApproval?.(),
+            callId: call.id,
+            name,
+            args,
+            reason: `Delete ${path}`,
+          })
+          if (!approved) return { ok: false, denied: true, output: 'User denied the deletion.' }
+          await rm(absolute, { recursive: true, force: false })
+          return { ok: true, output: `Deleted ${path}` }
+        }
+        case 'search': {
+          const pattern = stringArg(args, 'pattern')
+          const glob = stringArg(args, 'glob')
+          const rg = Bun.which('rg')
+          if (rg) {
+            const rgArgs = ['--line-number', '--no-heading', '--color', 'never', '-m', '8']
+            if (glob) rgArgs.push('--glob', glob)
+            rgArgs.push('--', pattern, '.')
+            const result = await host.runner.run(
+              `rg ${rgArgs.map(shellQuote).join(' ')}`,
+              { cwd: host.workspace, timeoutMs: 30_000, signal: host.signal },
+            )
+            return {
+              ok: result.exitCode === 0 || result.exitCode === 1,
+              output: result.stdout.trim() || '(no matches)',
+            }
+          }
+          const matches: string[] = []
+          await searchFallback(host.workspace, new RegExp(pattern), matches)
+          return { ok: true, output: matches.slice(0, 200).join('\n') || '(no matches)' }
+        }
+        case 'git': {
+          const gitArgs = stringArg(args, 'args')
+          if (/\bpush\b|\breset\s+--hard\b|\bclean\s+-[a-zA-Z]*f/.test(gitArgs)) {
+            const approved = await host.requestApproval({
+              runId: host.runIdForApproval?.(),
+              callId: call.id,
+              name,
+              args,
+              reason: `git ${gitArgs} changes shared state`,
+            })
+            if (!approved) return { ok: false, denied: true, output: 'User denied the git command.' }
+          }
+          if (!/^[a-zA-Z0-9 _\-./:=@{}'"*]+$/.test(gitArgs)) {
+            return { ok: false, blocked: true, output: 'Unsupported characters in git arguments' }
+          }
+          const result = await host.runner.run(`git ${gitArgs}`, {
+            cwd: host.workspace,
+            timeoutMs: 30_000,
+            signal: host.signal,
+          })
+          return {
+            ok: result.exitCode === 0,
+            output: [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join('\n') ||
+              `exit=${result.exitCode}`,
+          }
+        }
+        default:
+          return { ok: false, output: `Tool "${name}" is not implemented` }
+      }
+    } catch (err) {
+      if (err instanceof PathViolationError) {
+        return { ok: false, blocked: true, output: err.message }
+      }
+      return { ok: false, output: err instanceof Error ? err.message : String(err) }
+    }
+  }
+}
+
+async function walk(
+  dir: string,
+  root: string,
+  depth: number,
+  out: string[],
+  level: number,
+): Promise<void> {
+  if (out.length >= MAX_TREE_ENTRIES || level >= depth) return
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+  for (const entry of entries) {
+    if (out.length >= MAX_TREE_ENTRIES) return
+    if (SKIP_DIRS.has(entry.name)) continue
+    const full = `${dir}/${entry.name}`
+    const rel = relative(root, full)
+    out.push(entry.isDirectory() ? `${rel}/` : rel)
+    if (entry.isDirectory()) await walk(full, root, depth, out, level + 1)
+  }
+}
+
+async function searchFallback(root: string, pattern: RegExp, out: string[]): Promise<void> {
+  if (out.length > 400) return
+  let entries
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    if (out.length > 400) return
+    if (SKIP_DIRS.has(entry.name)) continue
+    const full = `${root}/${entry.name}`
+    if (entry.isDirectory()) {
+      await searchFallback(full, pattern, out)
+      continue
+    }
+    try {
+      const info = await stat(full)
+      if (info.size > 512 * 1024) continue
+      const text = await readFile(full, 'utf8')
+      text.split('\n').forEach((line, i) => {
+        if (pattern.test(line) && out.length <= 400) {
+          out.push(`${relative(process.cwd(), full)}:${i + 1}: ${line.slice(0, 240)}`)
+        }
+      })
+    } catch {
+      /* binary or unreadable */
+    }
+  }
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+async function withLock<T>(
+  locks: Map<string, Promise<void>>,
+  key: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>((resolve) => (release = resolve))
+  locks.set(
+    key,
+    previous.then(() => current),
+  )
+  await previous
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (locks.get(key) === current) locks.delete(key)
+  }
+}
+
