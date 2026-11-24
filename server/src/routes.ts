@@ -1091,6 +1091,25 @@ export function createRoutes(app: App): Router {
     return json({ preview: app.previews.get(project.id) ?? null })
   }))
 
+  router.post('/api/projects/:id/preview/element', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const body = await ctx.body<{ path?: string; selector?: string }>()
+    const selector = String(body.selector ?? '').trim()
+    if (!selector) throw new HttpError(400, 'selector is required')
+    if (!app.capturePreviewElement) {
+      throw new HttpError(503, 'Element capture needs the AD NOVA server')
+    }
+    try {
+      const element = await app.capturePreviewElement(project.id, {
+        path: String(body.path ?? '/'),
+        selector,
+      })
+      return json({ element })
+    } catch (err) {
+      throw new HttpError(502, err instanceof Error ? err.message : 'Could not capture that element')
+    }
+  }))
+
   for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'] as const) {
     router.add(method, '/api/projects/:id/preview/*wildcard', auth(async (ctx) => {
       const project = loadProject(app, ctx.user, ctx.params.id)

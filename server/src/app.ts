@@ -6,6 +6,15 @@ import type { GitService } from './git'
 import type { PreviewManager } from './preview'
 import type { ProjectSecrets } from './project-secrets'
 import type { RunReviews } from './review'
+
+export interface PreviewElement {
+  selector: string
+  tag: string
+  text: string
+  rect: { x: number; y: number; width: number; height: number }
+  styles: Record<string, string>
+  screenshotUrl: string
+}
 import type { ScreenshotStore } from './screenshots'
 import type { TerminalManager } from './terminal'
 import type { UsageLedger } from './usage'
@@ -23,6 +32,11 @@ export interface App {
   secrets: ProjectSecrets
   screenshots: ScreenshotStore
   reviews: RunReviews
+  /** Cropped capture and computed styles for an element the user picked. */
+  capturePreviewElement?: (
+    projectId: string,
+    input: { path: string; selector: string },
+  ) => Promise<PreviewElement>
   terminals: TerminalManager
   usage: UsageLedger
   orchestrator: AgentOrchestrator

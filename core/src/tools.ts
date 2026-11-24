@@ -4,6 +4,7 @@ import { dirname, relative } from 'node:path'
 import type {
   ArtifactDraft,
   ChatImage,
+  PreviewInteraction,
   PreviewSnapshot,
   SavedArtifact,
   ToolCall,
@@ -23,7 +24,11 @@ export interface ToolRequest {
 }
 
 /** Renders the project preview; provided by the server, absent in bare runs. */
-export type PreviewCaptureHook = (input: { path: string; fullPage: boolean }) => Promise<PreviewSnapshot>
+export type PreviewCaptureHook = (input: {
+  path: string
+  fullPage: boolean
+  interactions?: PreviewInteraction[]
+}) => Promise<PreviewSnapshot>
 
 export interface ToolHost {
   workspace: string
@@ -187,12 +192,15 @@ const TOOLS: ToolDefinition[] = [
   {
     name: 'preview',
     description:
-      'Render the project preview in a headless browser and report what it sees: console errors, uncaught exceptions, failed requests, elements overflowing the viewport, broken images, visible text, and a saved screenshot. Starts the preview when it is not running. Use it after UI changes, then fix what it reports.',
+      'Render the project preview in a headless browser and report what it sees: console errors, uncaught exceptions, failed requests, elements overflowing the viewport, broken images, visible text, and a saved screenshot. Optionally click an element and type into an input first, so interaction bugs can be reproduced. Starts the preview when it is not running. Use it after UI changes, then fix what it reports.',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Preview path, e.g. "/" or "/pricing"', default: '/' },
         fullPage: { type: 'string', description: '"true" captures the full page height', default: 'false' },
+        click: { type: 'string', description: 'CSS selector to click before capturing, e.g. "#save"' },
+        selector: { type: 'string', description: 'CSS selector of the input to type into' },
+        type: { type: 'string', description: 'Text to type into the selector above (focuses it first)' },
       },
       required: [],
     },
@@ -376,9 +384,21 @@ export class ToolRegistry {
         if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target) || target.startsWith('//')) {
           return { ok: false, output: 'path must be relative to the preview, e.g. "/" or "/pricing".' }
         }
+        const click = stringArg(args, 'click').trim()
+        const typeText = stringArg(args, 'type')
+        const typeSelector = (stringArg(args, 'selector') || click).trim()
+        if (typeText && !typeSelector) {
+          return { ok: false, output: 'selector is required with type, e.g. selector: "#email".' }
+        }
+        const interactions: PreviewInteraction[] = []
+        if (click) interactions.push({ type: 'click', selector: click })
+        if (typeText) {
+          interactions.push({ type: 'type', selector: typeSelector, text: typeText.slice(0, 2000) })
+        }
         const snapshot = await host.capturePreview({
           path: target,
           fullPage: stringArg(args, 'fullPage') === 'true',
+          ...(interactions.length ? { interactions } : {}),
         })
         return {
           ok: true,
@@ -803,6 +823,9 @@ export function formatPreviewSnapshot(snapshot: PreviewSnapshot): string {
   }
   if (snapshot.brokenImages.length) {
     lines.push(`Broken images (${snapshot.brokenImages.length}): ${snapshot.brokenImages.join(', ')}`)
+  }
+  if (snapshot.interactions?.length) {
+    lines.push(`Interactions: ${snapshot.interactions.join('; ')}`)
   }
   if (snapshot.screenshotPath) {
     const size = snapshot.bytes ? ` (${Math.round(snapshot.bytes / 1024)} KB)` : ''

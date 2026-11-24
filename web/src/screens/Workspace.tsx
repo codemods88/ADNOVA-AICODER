@@ -22,7 +22,7 @@ import {
   type RunVerification,
   type TaskView,
 } from '../panels/ChatPanel'
-import { PreviewPanel } from '../panels/PreviewPanel'
+import { PreviewPanel, type PreviewElement } from '../panels/PreviewPanel'
 import { ChangeReview } from '../panels/ChangeReview'
 import { ArtifactsPanel } from '../panels/ArtifactsPanel'
 import { SecretsPanel } from '../panels/SecretsPanel'
@@ -296,6 +296,26 @@ export function WorkspaceScreen({
     }
   }
 
+  const pickElement = (element: PreviewElement) => {
+    const styles = Object.entries(element.styles)
+      .map(([key, value]) => `${key}: ${value}`)
+      .join('; ')
+    setMessages((current) => [
+      ...current,
+      {
+        id: `el-${Date.now()}-${Math.random()}`,
+        role: 'user',
+        at: Date.now(),
+        text:
+          `Preview element \`${element.selector}\` (${element.tag}, ` +
+          `${Math.round(element.rect.width)}×${Math.round(element.rect.height)})` +
+          `${element.text ? `\nText: ${element.text}` : ''}\nStyles: ${styles}`,
+        imageUrl: element.screenshotUrl,
+      },
+    ])
+    addActivity('info', `Picked element ${element.selector}`)
+  }
+
   const restoreRun = async () => {
     if (!runId) return
     if (
@@ -455,7 +475,12 @@ export function WorkspaceScreen({
             ))}
           </div>
         ) : centerTab === 'preview' ? (
-          <PreviewPanel projectId={project.id} notify={notify} refreshSignal={previewSignal} />
+          <PreviewPanel
+            projectId={project.id}
+            notify={notify}
+            refreshSignal={previewSignal}
+            onPickElement={pickElement}
+          />
         ) : activeFile ? (
           <CodeEditor
             path={activeFile.path}

@@ -115,6 +115,10 @@ export interface SavedArtifact {
 }
 
 /** What the agent learns about the rendered preview. */
+export type PreviewInteraction =
+  | { type: 'click'; selector: string }
+  | { type: 'type'; selector: string; text: string }
+
 export interface PreviewSnapshot {
   url: string
   title: string
@@ -125,6 +129,8 @@ export interface PreviewSnapshot {
   screenshotUrl?: string
   /** The image itself, used when the run's model supports vision. */
   screenshot?: ChatImage
+  /** What was clicked or typed before the capture, as short notes. */
+  interactions?: string[]
   bytes?: number
   console: Array<{ level: 'error' | 'warning' | 'info' | 'debug'; text: string }>
   failedRequests: Array<{ url: string; status?: number; error?: string }>

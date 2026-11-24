@@ -411,7 +411,7 @@ async function main() {
       githubToken: userId ? integrations.githubToken(userId) : undefined,
       githubApiBase: config.githubApiBase,
       redact: (text) => secrets.redact(projectId, text),
-      capturePreview: async ({ path, fullPage }) => {
+      capturePreview: async ({ path, fullPage, interactions }) => {
         let state = previews.get(projectId)
         if (!state || state.status !== 'running') state = await previews.start(projectId)
         if (state.status !== 'running') {
@@ -423,7 +423,7 @@ async function main() {
           )
         }
         const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}`
-        const capture = await capturePage(target, { fullPage })
+        const capture = await capturePage(target, { fullPage, interactions })
         const saved = await screenshots.save(projectId, capture.png)
         return {
           url: capture.metrics.url || target,
@@ -435,6 +435,7 @@ async function main() {
           text: capture.metrics.text,
           console: capture.console,
           failedRequests: capture.failedRequests,
+          interactions: capture.interactions,
           screenshotPath: join(config.dataDir, 'screenshots', projectId, saved.name),
           screenshotUrl: `/api/projects/${projectId}/screenshots/${encodeURIComponent(saved.name)}`,
           // Attached to the conversation only when the run's model supports vision.
@@ -448,6 +449,32 @@ async function main() {
     }),
   })
   app.orchestrator = orchestrator
+
+  // Element picker: crop one element the user clicked in the live preview.
+  app.capturePreviewElement = async (projectId, { path, selector }) => {
+    let state = previews.get(projectId)
+    if (!state || state.status !== 'running') state = await previews.start(projectId)
+    if (state.status !== 'running') {
+      throw new Error(
+        `The preview is not running (${state.status}). ${state.error ?? 'Start the dev server, then retry.'}`.slice(
+          0,
+          600,
+        ),
+      )
+    }
+    const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}`
+    const capture = await capturePage(target, { elementSelector: selector })
+    if (!capture.element) throw new Error('The element could not be captured.')
+    const saved = await screenshots.save(projectId, capture.element.png)
+    return {
+      selector,
+      tag: capture.element.tag,
+      text: capture.element.text,
+      rect: capture.element.rect,
+      styles: capture.element.styles,
+      screenshotUrl: `/api/projects/${projectId}/screenshots/${encodeURIComponent(saved.name)}`,
+    }
+  }
 
   bus.subscribe(async (event) => {
     try {

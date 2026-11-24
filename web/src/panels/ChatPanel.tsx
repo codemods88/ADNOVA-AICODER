@@ -7,6 +7,8 @@ export interface ChatMessageView {
   role: 'user' | 'assistant'
   text: string
   at: number
+  /** A cropped preview capture shown with the message. */
+  imageUrl?: string
 }
 
 export interface ActivityView {
@@ -248,7 +250,14 @@ export function ChatPanel({
           {messages.map((message) => (
             <div key={message.id} className={`msg ${message.role}`}>
               <span className="who">{message.role === 'user' ? 'You' : 'AD NOVA agent'}</span>
-              <div className="bubble">{message.text}</div>
+              <div className="bubble">
+                {message.text}
+                {message.imageUrl && (
+                  <a href={message.imageUrl} target="_blank" rel="noreferrer" title="Open the full-size capture">
+                    <img className="chat-shot" src={message.imageUrl} alt="Element captured from the preview" />
+                  </a>
+                )}
+              </div>
             </div>
           ))}
 

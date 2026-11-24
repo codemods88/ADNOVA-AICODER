@@ -324,6 +324,49 @@ describe('preview capture tool', () => {
     expect(result.output).toContain('Visible text: Plans from £5')
   })
 
+  test('clicks and types before capturing, then reports what it did', async () => {
+    const seen: Array<{ interactions?: Array<Record<string, string>> }> = []
+    const result = await registry.execute(
+      call('preview', { click: '#save', type: 'hello', selector: '#email' }),
+      host({
+        capturePreview: async (input) => {
+          seen.push(input)
+          return {
+            url: 'http://127.0.0.1:9/',
+            title: 'Form',
+            viewport: { width: 1280, height: 800 },
+            document: { width: 1280, height: 800 },
+            console: [{ level: 'error', text: 'Uncaught TypeError: after submit' }],
+            failedRequests: [],
+            overflow: [],
+            brokenImages: [],
+            text: 'Saved',
+            interactions: ['clicked #save', 'typed 5 character(s) into #email'],
+          }
+        },
+      }),
+    )
+
+    expect(seen[0]!.interactions).toEqual([
+      { type: 'click', selector: '#save' },
+      { type: 'type', selector: '#email', text: 'hello' },
+    ])
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('Interactions: clicked #save; typed 5 character(s) into #email')
+    expect(result.output).toContain('Uncaught TypeError: after submit')
+  })
+
+  test('requires a selector when only type is given', async () => {
+    const result = await registry.execute(
+      call('preview', { type: 'hello' }),
+      host({ capturePreview: async () => {
+        throw new Error('should not be called')
+      } }),
+    )
+    expect(result.ok).toBe(false)
+    expect(result.output).toContain('selector is required with type')
+  })
+
   test('refuses capture when the host has no preview', async () => {
     const result = await registry.execute(call('preview', {}), host())
     expect(result.ok).toBe(false)

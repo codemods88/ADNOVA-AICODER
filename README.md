@@ -21,7 +21,7 @@ subscription or API spend**.
 | Manager + 11 specialist agent roles (12 total) | Working |
 | Local model gateway (Ollama, OpenAI-compatible, Anthropic, deterministic test provider) | Working |
 | Token accounting, cost estimation, spending cap (0 = uncapped once a provider has a key; 0 with no key blocks paid models) | Working |
-| Live preview: starts the project's dev server and proxies it on an isolated loopback port, forwarding HTTP and dev-server WebSocket upgrades | Working — static sites and real dev servers (Vite 5 verified end to end); HMR socket forwarding tested with an echo server |
+| Live preview: starts the project's dev server and proxies it on an isolated loopback port, forwarding HTTP and dev-server WebSocket upgrades; agent captures can click and type, and the element picker sends a selector, computed styles and a cropped capture to the chat | Working — static sites and real dev servers (Vite 5 verified end to end); HMR socket forwarding tested with an echo server; click/type and the picker are untested without Chromium |
 | Git: init, status, diff, log, branch, commit, revert | Working |
 | Accounts, sessions, API tokens, roles, admin user management, audit log, rate limiting, CSRF | Working |
 | Artifacts: agent-written documents and tables with a viewer, download and delete | Working |

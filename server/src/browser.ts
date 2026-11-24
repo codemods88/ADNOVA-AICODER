@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { PreviewInteraction } from '@adnova/core'
 
 /** A console entry or uncaught exception reported by the page. */
 export interface ConsoleEntry {
@@ -27,11 +28,24 @@ export interface PageMetrics {
   text: string
 }
 
+export interface PageElement {
+  selector: string
+  tag: string
+  text: string
+  rect: { x: number; y: number; width: number; height: number }
+  styles: Record<string, string>
+  png: Buffer
+}
+
 export interface PageCapture {
   png: Buffer
   metrics: PageMetrics
   console: ConsoleEntry[]
   failedRequests: FailedRequest[]
+  /** Clicks and typing performed before the capture, as short notes. */
+  interactions: string[]
+  /** Present when capturePage was asked for one specific element. */
+  element?: PageElement
 }
 
 export interface BrowserHandle {
@@ -56,6 +70,10 @@ export interface CaptureOptions {
   /** Grace period after load, so late errors and 404s are collected. */
   settleMs?: number
   fullPage?: boolean
+  /** Clicks and typing performed before the page is inspected. */
+  interactions?: PreviewInteraction[]
+  /** Captures this element as a cropped PNG and reports its computed styles. */
+  elementSelector?: string
   /** Replaces the real Chrome launch; used by tests. */
   launch?: BrowserLauncher
 }
@@ -316,6 +334,95 @@ function formatRemoteArg(arg: any): string {
   return String(arg.type ?? '')
 }
 
+interface ElementInfo {
+  found: boolean
+  error?: string
+  tag?: string
+  text?: string
+  rect?: { x: number; y: number; width: number; height: number; pageX: number; pageY: number }
+  styles?: Record<string, string>
+}
+
+function elementInfoScript(selector: string): string {
+  return `(function(){try{
+var el=document.querySelector(${JSON.stringify(selector)});
+if(!el)return JSON.stringify({found:false,error:'No element matches the selector'});
+el.scrollIntoView({block:'center',inline:'center'});
+var r=el.getBoundingClientRect();
+var cs=getComputedStyle(el);
+var styles={};
+['display','position','width','height','color','backgroundColor','fontSize','fontWeight','fontFamily','lineHeight','padding','margin','border','borderRadius','boxShadow','opacity','zIndex','overflow','flexDirection','gap'].forEach(function(k){styles[k]=cs[k]});
+return JSON.stringify({found:true,rect:{x:r.left,y:r.top,width:r.width,height:r.height,pageX:r.left+window.scrollX,pageY:r.top+window.scrollY},tag:el.tagName.toLowerCase(),text:(el.innerText||el.value||'').replace(/\\s+/g,' ').trim().slice(0,200),styles:styles});
+}catch(e){return JSON.stringify({found:false,error:String(e)})}})()`
+}
+
+async function resolveElement(
+  cdp: CdpClient,
+  selector: string,
+  timeoutMs: number,
+): Promise<ElementInfo> {
+  const response = await cdp.send(
+    'Runtime.evaluate',
+    { expression: elementInfoScript(selector), returnByValue: true },
+    timeoutMs,
+  )
+  const raw = response?.result?.value
+  if (typeof raw !== 'string') throw new Error('The preview page did not answer for that element.')
+  let info: ElementInfo
+  try {
+    info = JSON.parse(raw) as ElementInfo
+  } catch {
+    throw new Error(`The preview page returned unreadable element data: ${raw.slice(0, 160)}`)
+  }
+  if (!info?.found) {
+    throw new Error(
+      `${info?.error ?? 'No element matches'} "${selector}". Use a CSS selector that exists on the page.`,
+    )
+  }
+  return info
+}
+
+/** Replays simple user interactions so bugs behind a click or a form submit show up. */
+async function runInteractions(
+  cdp: CdpClient,
+  interactions: PreviewInteraction[],
+  timeoutMs: number,
+): Promise<string[]> {
+  const notes: string[] = []
+  for (const interaction of interactions) {
+    const info = await resolveElement(cdp, interaction.selector, timeoutMs)
+    if (interaction.type === 'click') {
+      const x = Math.round(Number(info.rect?.x ?? 0) + Number(info.rect?.width ?? 0) / 2)
+      const y = Math.round(Number(info.rect?.y ?? 0) + Number(info.rect?.height ?? 0) / 2)
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, timeoutMs)
+      await cdp.send(
+        'Input.dispatchMouseEvent',
+        { type: 'mousePressed', x, y, button: 'left', clickCount: 1 },
+        timeoutMs,
+      )
+      await cdp.send(
+        'Input.dispatchMouseEvent',
+        { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 },
+        timeoutMs,
+      )
+      notes.push(`clicked ${interaction.selector}`)
+    } else {
+      await cdp.send(
+        'Runtime.evaluate',
+        {
+          expression: `(function(){var el=document.querySelector(${JSON.stringify(interaction.selector)});if(!el)return false;el.focus();if(el.select)try{el.select()}catch(e){}return true})()`,
+          returnByValue: true,
+        },
+        timeoutMs,
+      )
+      await cdp.send('Input.insertText', { text: interaction.text }, timeoutMs)
+      notes.push(`typed ${interaction.text.length} character(s) into ${interaction.selector}`)
+    }
+    await Bun.sleep(150)
+  }
+  return notes
+}
+
 function devtoolsHttpBase(devtoolsUrl: string): string {
   const parsed = new URL(devtoolsUrl)
   return `${parsed.protocol === 'wss:' ? 'https:' : 'http:'}//${parsed.host}`
@@ -463,6 +570,11 @@ export async function capturePage(url: string, options: CaptureOptions = {}): Pr
     await navigation
     if (settleMs > 0) await Bun.sleep(settleMs)
 
+    const interactions = options.interactions?.length
+      ? await runInteractions(cdp, options.interactions, timeoutMs)
+      : []
+    if (interactions.length) await Bun.sleep(200)
+
     const metrics = await readMetrics(cdp, url, timeoutMs)
 
     const shotParams: Record<string, unknown> = { format: 'png' }
@@ -479,6 +591,43 @@ export async function capturePage(url: string, options: CaptureOptions = {}): Pr
     const shot = await cdp.send('Page.captureScreenshot', shotParams, timeoutMs)
     const data = String(shot?.data ?? '')
     if (!data) throw new Error('The browser returned an empty screenshot.')
+
+    let element: PageElement | undefined
+    if (options.elementSelector) {
+      const info = await resolveElement(cdp, options.elementSelector, timeoutMs)
+      const width = Math.max(1, Math.min(Math.round(Number(info.rect?.width ?? 0)), 1600))
+      const height = Math.max(1, Math.min(Math.round(Number(info.rect?.height ?? 0)), 1200))
+      const cropped = await cdp.send(
+        'Page.captureScreenshot',
+        {
+          format: 'png',
+          captureBeyondViewport: true,
+          clip: {
+            x: Math.max(0, Math.round(Number(info.rect?.pageX ?? 0))),
+            y: Math.max(0, Math.round(Number(info.rect?.pageY ?? 0))),
+            width,
+            height,
+            scale: 1,
+          },
+        },
+        timeoutMs,
+      )
+      const croppedData = String(cropped?.data ?? '')
+      if (!croppedData) throw new Error('The browser returned an empty element capture.')
+      element = {
+        selector: options.elementSelector,
+        tag: String(info.tag ?? ''),
+        text: String(info.text ?? ''),
+        rect: {
+          x: Number(info.rect?.x ?? 0),
+          y: Number(info.rect?.y ?? 0),
+          width: Number(info.rect?.width ?? 0),
+          height: Number(info.rect?.height ?? 0),
+        },
+        styles: info.styles ?? {},
+        png: Buffer.from(croppedData, 'base64'),
+      }
+    }
     if (!loaded) {
       // Not fatal: a page that never fires load can still be rendered.
       consoleEntries.push({ level: 'warning', text: 'The page did not finish loading before the capture.' })
@@ -487,6 +636,8 @@ export async function capturePage(url: string, options: CaptureOptions = {}): Pr
     return {
       png: Buffer.from(data, 'base64'),
       metrics,
+      interactions,
+      element,
       console: consoleEntries.slice(0, 50),
       failedRequests: failedRequests
         .filter((request, index, all) => all.findIndex((r) => r.url === request.url) === index)

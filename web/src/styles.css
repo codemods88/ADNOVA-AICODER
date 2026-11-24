@@ -510,6 +510,9 @@ a:hover { text-decoration: underline; }
 .preview-url { flex: 1; min-width: 120px; font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .preview-frame-shell { flex: 1; min-height: 0; display: grid; place-items: center; padding: 10px; overflow: auto; }
 .preview-frame-shell iframe { background: #fff; border: 1px solid var(--border); border-radius: 6px; height: 100%; width: 100%; transition: width var(--transition); }
+.chat-shot { display: block; max-width: 100%; max-height: 220px; margin-top: 6px; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
+.preview-pick-hint { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5; background: var(--accent); color: #fff; font-size: 11.5px; padding: 4px 10px; border-radius: 999px; pointer-events: none; }
+.preview-frame-shell { position: relative; }
 .preview-capture { border-top: 1px solid var(--border); background: var(--panel); padding: 8px 10px; }
 .preview-capture img { display: block; max-width: 100%; max-height: 190px; margin-top: 6px; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
 .preview-logs { max-height: 130px; overflow: auto; border-top: 1px solid var(--border); background: var(--code-bg); padding: 8px 10px; font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); white-space: pre-wrap; }

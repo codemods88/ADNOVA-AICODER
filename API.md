@@ -170,9 +170,12 @@ inference has no ceiling. It is returned by `/api/auth/me` and `/api/admin/overv
 | GET | `/api/projects/:id/preview` | Current state, port, logs, error |
 | POST | `/api/projects/:id/preview/start` | Starts (or restarts) the dev server |
 | POST | `/api/projects/:id/preview/stop` | Stops it |
+| POST | `/api/projects/:id/preview/element` | `{ path, selector }` — cropped PNG (saved like other captures) plus the element's tag, text, rect and computed styles |
 | * | `/api/projects/:id/preview/<path>` | Authenticated proxy to the loopback dev server |
 
 Only registered preview ports are proxied; arbitrary URLs are never fetched on behalf of a client.
+The agent's `preview` tool accepts `click`, `selector` and `type` to reproduce interaction bugs before
+it captures and reads the console.
 
 Screenshots the agent captures with the `preview` tool are listed and served per project, and shown
 in the live preview panel:

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, relativeTime } from '../api'
 import { EyeIcon, PlayIcon, RefreshIcon, StopIcon } from '../components/Icons'
 
@@ -20,20 +20,67 @@ interface ScreenshotInfo {
   url: string
 }
 
+export interface PreviewElement {
+  selector: string
+  tag: string
+  text: string
+  rect: { x: number; y: number; width: number; height: number }
+  styles: Record<string, string>
+  screenshotUrl: string
+}
+
+/** A short, stable CSS path for an element the user clicked in the preview. */
+function cssSelectorFor(element: Element): string {
+  const idPart = (value: string) =>
+    /^[a-zA-Z][\w-]*$/.test(value) ? `#${value}` : `[id="${value.replace(/"/g, '\\"')}"]`
+  const parts: string[] = []
+  let current: Element | null = element
+  while (current && current.tagName && parts.length < 6) {
+    const node: Element = current
+    if (node.id) {
+      parts.unshift(idPart(node.id))
+      break
+    }
+    const testId = node.getAttribute('data-testid')
+    if (testId) {
+      parts.unshift(`[data-testid="${testId}"]`)
+      break
+    }
+    const tag = node.tagName.toLowerCase()
+    const parent: HTMLElement | null = node.parentElement
+    if (!parent) {
+      parts.unshift(tag)
+      break
+    }
+    const sameTag: Element[] = Array.from(parent.children).filter(
+      (child: Element) => child.tagName === node.tagName,
+    )
+    parts.unshift(sameTag.length > 1 ? `${tag}:nth-of-type(${sameTag.indexOf(node) + 1})` : tag)
+    current = parent
+  }
+  return parts.join(' > ')
+}
+
 export function PreviewPanel({
   projectId,
   notify,
   refreshSignal,
+  onPickElement,
 }: {
   projectId: string
   notify: (message: string, kind?: 'ok' | 'err') => void
   refreshSignal: number
+  onPickElement?: (element: PreviewElement) => void
 }) {
   const [preview, setPreview] = useState<PreviewState | null>(null)
   const [busy, setBusy] = useState(false)
   const [nonce, setNonce] = useState(0)
   const [viewport, setViewport] = useState<'fill' | 'tablet' | 'phone'>('fill')
   const [captures, setCaptures] = useState<ScreenshotInfo[]>([])
+  const [picking, setPicking] = useState(false)
+  const [pickBusy, setPickBusy] = useState(false)
+  const [frameReady, setFrameReady] = useState(false)
+  const frameRef = useRef<HTMLIFrameElement | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -64,6 +111,77 @@ export function PreviewPanel({
       cancelled = true
     }
   }, [projectId, refreshSignal])
+
+  const capturePickedElement = async (target: Element) => {
+    const frame = frameRef.current
+    let path = '/'
+    try {
+      const pathname = frame?.contentWindow?.location.pathname ?? ''
+      const prefix = `/api/projects/${projectId}/preview`
+      path = pathname.startsWith(prefix) ? pathname.slice(prefix.length) || '/' : '/'
+    } catch {
+      path = '/'
+    }
+    const selector = cssSelectorFor(target)
+    setPicking(false)
+    setPickBusy(true)
+    try {
+      const data = await api<{ element: PreviewElement }>(
+        `/api/projects/${projectId}/preview/element`,
+        { method: 'POST', body: { path, selector } },
+      )
+      onPickElement?.(data.element)
+      notify(`Picked ${selector}`)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not capture that element', 'err')
+    } finally {
+      setPickBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!picking || !frameReady) return
+    const doc = frameRef.current?.contentDocument
+    if (!doc) {
+      notify('The preview frame cannot be inspected. Reload it and try again.', 'err')
+      setPicking(false)
+      return
+    }
+    const savedOutlines = new Map<HTMLElement, string>()
+    const highlight = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      if (!target?.style || savedOutlines.has(target)) return
+      savedOutlines.set(target, target.style.outline)
+      target.style.outline = '2px solid #6ea8fe'
+    }
+    const unhighlight = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      if (!target || !savedOutlines.has(target)) return
+      target.style.outline = savedOutlines.get(target) ?? ''
+      savedOutlines.delete(target)
+    }
+    const onClick = (event: Event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const target = event.target as Element | null
+      if (target) void capturePickedElement(target)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPicking(false)
+    }
+    doc.addEventListener('mouseover', highlight, true)
+    doc.addEventListener('mouseout', unhighlight, true)
+    doc.addEventListener('click', onClick, true)
+    doc.addEventListener('keydown', onKey, true)
+    return () => {
+      doc.removeEventListener('mouseover', highlight, true)
+      doc.removeEventListener('mouseout', unhighlight, true)
+      doc.removeEventListener('click', onClick, true)
+      doc.removeEventListener('keydown', onKey, true)
+      for (const [element, outline] of savedOutlines) element.style.outline = outline
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picking, frameReady, nonce])
 
   const start = async () => {
     setBusy(true)
@@ -124,6 +242,16 @@ export function PreviewPanel({
         >
           <RefreshIcon size={13} />
         </button>
+        {onPickElement && (
+          <button
+            className={`btn btn-sm ${picking ? 'btn-primary' : ''}`}
+            onClick={() => setPicking((value) => !value)}
+            disabled={preview?.status !== 'running' || pickBusy || !frameReady}
+            title="Click an element in the preview to send its selector, styles and a cropped capture to the chat"
+          >
+            {picking ? 'Click an element…' : pickBusy ? 'Capturing…' : 'Pick element'}
+          </button>
+        )}
         <span className="preview-url" title={preview ? `127.0.0.1:${preview.port}` : ''}>
           {preview?.status === 'running'
             ? `/api/projects/${projectId}/preview/ · port ${preview.port} · ${preview.command}`
@@ -154,11 +282,14 @@ export function PreviewPanel({
       )}
 
       <div className="preview-frame-shell">
+        {picking && <div className="preview-pick-hint">Click an element in the page to send it to the chat · Esc cancels</div>}
         {preview?.status === 'running' ? (
           <iframe
             key={src}
+            ref={frameRef}
             src={src}
             title="Live application preview"
+            onLoad={() => setFrameReady(true)}
             style={viewport === 'fill' ? undefined : { width: viewport === 'tablet' ? 768 : 390, maxWidth: '100%' }}
             sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals"
           />
