@@ -481,6 +481,93 @@ describe('automatic verification', () => {
     expect(events.some((event) => event.type === 'tool_result' && event.name === 'verify_project')).toBe(false)
   })
 })
+describe('vision previews', () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUg=='
+  const snapshot = {
+    url: 'http://127.0.0.1:9/',
+    title: 'Demo',
+    viewport: { width: 1280, height: 800 },
+    document: { width: 1280, height: 2400 },
+    screenshotPath: '/tmp/adnova/preview-1.png',
+    screenshotUrl: '/api/projects/p1/screenshots/preview-1.png',
+    screenshot: { mimeType: 'image/png', base64: png },
+    bytes: 2048,
+    console: [{ level: 'error' as const, text: 'Uncaught TypeError: boom' }],
+    failedRequests: [{ url: '/api/plans', status: 500 }],
+    overflow: ['div.plans spans x=0..1400 of 1280px'],
+    brokenImages: [],
+    text: 'Plans',
+  }
+
+  function previewCall(id: string) {
+    return {
+      id,
+      type: 'function' as const,
+      function: { name: 'preview', arguments: JSON.stringify({ path: '/' }) },
+    }
+  }
+
+  test('attaches the capture as a user image when the model supports vision', async () => {
+    const visionProvider = new MockProvider('mock', [
+      { toolCalls: [previewCall('pv1')] },
+      { text: 'Checked the screenshot' },
+    ])
+    const visionGateway = new ModelGateway({
+      models: defaultModelsFor({
+        id: 'mock',
+        kind: 'mock',
+        label: 'Mock vision',
+        baseUrl: 'mock://local',
+        enabled: true,
+        models: [{ name: 'mock-vision', supportsVision: true }],
+      }),
+      providers: [visionProvider],
+      spendLimitUsd: 0,
+    })
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Check the page visually',
+      workspace: root,
+      gateway: visionGateway,
+      runner: new LocalCommandRunner({ cwd: root }),
+      autoApprove: true,
+      capturePreview: async () => snapshot,
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('success')
+
+    const followUp = visionProvider.calls[1]!
+    const attached = followUp.messages.filter((message) => message.images?.length)
+    expect(attached).toHaveLength(1)
+    expect(attached[0]!.role).toBe('user')
+    expect(attached[0]!.images).toEqual([{ mimeType: 'image/png', base64: png }])
+    // The text findings still travel alongside the image.
+    const toolMessage = followUp.messages.find((message) => message.role === 'tool')
+    expect(toolMessage?.content).toContain('Uncaught TypeError: boom')
+    expect(toolMessage?.content).toContain('Screenshot view: /api/projects/p1/screenshots/preview-1.png')
+  })
+
+  test('leaves text-only models on the console and layout findings', async () => {
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Check the page',
+      workspace: root,
+      gateway: makeGateway([{ toolCalls: [previewCall('pv2')] }, { text: 'Checked' }]),
+      runner: new LocalCommandRunner({ cwd: root }),
+      autoApprove: true,
+      capturePreview: async () => snapshot,
+    })
+
+    expect((await run.run()).status).toBe('success')
+    const followUp = provider.calls[1]!
+    expect(followUp.messages.some((message) => message.images?.length)).toBe(false)
+    expect(followUp.messages.find((message) => message.role === 'tool')?.content).toContain(
+      'Console: 1 error(s), 0 warning(s)',
+    )
+  })
+})
 
 async function waitFor(events: AgentEvent[], type: string, timeoutMs = 4000): Promise<AgentEvent> {
   const deadline = Date.now() + timeoutMs

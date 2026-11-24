@@ -75,6 +75,18 @@ function toOpenAiMessages(messages: ChatMessage[]): unknown[] {
     if (m.role === 'tool') {
       return { role: 'tool', tool_call_id: m.tool_call_id, content: m.content }
     }
+    if (m.images?.length) {
+      return {
+        role: m.role,
+        content: [
+          ...(m.content ? [{ type: 'text', text: m.content }] : []),
+          ...m.images.map((image) => ({
+            type: 'image_url',
+            image_url: { url: `data:${image.mimeType};base64,${image.base64}` },
+          })),
+        ],
+      }
+    }
     if (m.role === 'assistant' && m.tool_calls?.length) {
       return {
         role: 'assistant',
@@ -302,6 +314,10 @@ export class OllamaProvider implements Provider {
         if (m.role === 'tool') {
           return { role: 'tool', content: m.content, tool_name: m.name }
         }
+        if (m.images?.length) {
+          // Ollama accepts raw base64 strings on the message.
+          return { role: m.role, content: m.content, images: m.images.map((image) => image.base64) }
+        }
         if (m.role === 'assistant' && m.tool_calls?.length) {
           return {
             role: 'assistant',
@@ -491,6 +507,19 @@ export class AnthropicProvider implements Provider {
               tool_use_id: m.tool_call_id,
               content: m.content || '(empty)',
             },
+          ],
+        })
+        continue
+      }
+      if (m.images?.length) {
+        out.push({
+          role: 'user',
+          content: [
+            ...(m.content ? [{ type: 'text', text: m.content }] : []),
+            ...m.images.map((image) => ({
+              type: 'image',
+              source: { type: 'base64', media_type: image.mimeType, data: image.base64 },
+            })),
           ],
         })
         continue
@@ -730,6 +759,7 @@ export function defaultModelsFor(provider: ProviderConfig): ModelInfo[] {
       outputPerMTokens: entry.outputPerMTokens ?? 0,
       local,
       supportsTools: entry.supportsTools ?? true,
+      supportsVision: entry.supportsVision ?? modelSupportsVision(entry.name),
       note:
         entry.note ??
         (local
@@ -737,6 +767,18 @@ export function defaultModelsFor(provider: ProviderConfig): ModelInfo[] {
           : 'Paid provider — disabled until a spending limit is set'),
     }
   })
+}
+
+/**
+ * Known image-capable model families. Kept conservative: a false positive would
+ * send an image to a model that rejects it, so only families that document
+ * image input are listed.
+ */
+const VISION_MODEL_PATTERN =
+  /(gpt-4o|gpt-4\.1|gpt-4-turbo|claude-3|claude-sonnet-4|claude-opus-4|gemini|llava|vision|qwen\d?(\.\d)?-vl|gemma3|pixtral|minicpm-v|internvl)/i
+
+export function modelSupportsVision(name: string): boolean {
+  return VISION_MODEL_PATTERN.test(name)
 }
 
 function safeJson(input: string): unknown {

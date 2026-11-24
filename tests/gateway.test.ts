@@ -12,6 +12,7 @@ import {
 /** A tiny OpenAI-compatible SSE server used to exercise real HTTP streaming. */
 let mode: 'text' | 'tool' | 'rate-limit-once' | 'always-500' = 'text'
 let requests = 0
+let lastPayload: any = null
 
 const server = Bun.serve({
   port: 0,
@@ -23,7 +24,8 @@ const server = Bun.serve({
     }
     if (url.pathname !== '/chat/completions') return new Response('nope', { status: 404 })
     requests += 1
-    const payload = (await req.json().catch(() => ({}))) as { model?: string }
+    lastPayload = await req.json().catch(() => ({}))
+    const payload = lastPayload as { model?: string }
     if (mode === 'always-500' && payload.model !== 'fake-model') {
       return new Response('upstream exploded', { status: 500 })
     }
@@ -329,6 +331,43 @@ describe('Ollama adapter', () => {
     const health = await provider.health()
     expect(health.ok).toBe(false)
     expect(health.detail).toContain('127.0.0.1:9')
+  })
+})
+
+describe('image input', () => {
+  test('sends an attached image as an image_url part', async () => {
+    mode = 'text'
+    lastPayload = null
+    const gateway = makeGateway()
+    const chunks: string[] = []
+    for await (const chunk of gateway.stream({
+      messages: [
+        {
+          role: 'user',
+          content: 'Look at this screenshot',
+          images: [{ mimeType: 'image/png', base64: 'aGVsbG8=' }],
+        },
+      ],
+    })) {
+      if (chunk.delta) chunks.push(chunk.delta)
+    }
+    expect(chunks.join('')).toBe('Hello world')
+    expect(lastPayload.messages[0].content).toEqual([
+      { type: 'text', text: 'Look at this screenshot' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } },
+    ])
+  })
+
+  test('marks known image-capable model families as vision models', () => {
+    const models = defaultModelsFor({
+      id: 'openai',
+      kind: 'openai',
+      label: 'OpenAI',
+      baseUrl: 'https://api.openai.com/v1',
+      enabled: true,
+      models: [{ name: 'gpt-4o-mini' }, { name: 'qwen2.5-coder:7b' }, { name: 'llava:13b' }],
+    })
+    expect(models.map((model) => model.supportsVision)).toEqual([true, false, true])
   })
 })
 

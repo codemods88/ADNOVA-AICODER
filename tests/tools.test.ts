@@ -252,6 +252,7 @@ describe('preview capture tool', () => {
             document: { width: 1400, height: 1200 },
             screenshotPath: '/tmp/shot.png',
             screenshotUrl: '/api/projects/prj_1/screenshots/preview-1.png',
+            screenshot: { mimeType: 'image/png', base64: 'aGVsbG8=' },
             bytes: 2048,
             console: [
               { level: 'error', text: 'Uncaught TypeError: cannot read properties of undefined' },
@@ -276,6 +277,7 @@ describe('preview capture tool', () => {
     expect(result.output).toContain('Broken images (1): /logo.png')
     expect(result.output).toContain('Screenshot saved: /tmp/shot.png (2 KB)')
     expect(result.output).toContain('Screenshot view: /api/projects/prj_1/screenshots/preview-1.png')
+    expect(result.images).toEqual([{ mimeType: 'image/png', base64: 'aGVsbG8=' }])
     expect(result.output).toContain('Visible text: Plans from £5')
   })
 

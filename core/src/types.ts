@@ -8,9 +8,17 @@ export interface ToolCall {
   function: { name: string; arguments: string }
 }
 
+export interface ChatImage {
+  mimeType: string
+  /** Base64-encoded image bytes, without a data: prefix. */
+  base64: string
+}
+
 export interface ChatMessage {
   role: ChatRole
   content: string
+  /** Images attached to a user message (only sent to vision models). */
+  images?: ChatImage[]
   tool_calls?: ToolCall[]
   tool_call_id?: string
   name?: string
@@ -74,6 +82,8 @@ export interface ModelInfo {
   outputPerMTokens: number
   local: boolean
   supportsTools: boolean
+  /** The model accepts image input, so captured previews can be attached. */
+  supportsVision?: boolean
   /** Free-tier note shown in the UI. */
   note?: string
 }
@@ -113,6 +123,8 @@ export interface PreviewSnapshot {
   screenshotPath?: string
   /** In-app URL where the capture can be viewed. */
   screenshotUrl?: string
+  /** The image itself, used when the run's model supports vision. */
+  screenshot?: ChatImage
   bytes?: number
   console: Array<{ level: 'error' | 'warning' | 'info' | 'debug'; text: string }>
   failedRequests: Array<{ url: string; status?: number; error?: string }>

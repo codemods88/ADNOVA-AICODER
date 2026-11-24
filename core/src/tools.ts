@@ -1,7 +1,14 @@
 import { existsSync, statSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, relative } from 'node:path'
-import type { ArtifactDraft, PreviewSnapshot, SavedArtifact, ToolCall, ToolDefinition } from './types'
+import type {
+  ArtifactDraft,
+  ChatImage,
+  PreviewSnapshot,
+  SavedArtifact,
+  ToolCall,
+  ToolDefinition,
+} from './types'
 import { PathViolationError, classifyCommand, findSecrets, resolveInside } from './safety'
 import { PatchError, applyHunks, fileDiff, parseUnifiedDiff } from './patch'
 import type { CommandRunner } from './runner'
@@ -43,6 +50,8 @@ export interface ToolOutcome {
   /** Set when the call was blocked by policy rather than failing. */
   blocked?: boolean
   denied?: boolean
+  /** Images for the model when it supports vision (e.g. a preview capture). */
+  images?: ChatImage[]
 }
 
 export const MAX_READ_BYTES = 256 * 1024
@@ -321,7 +330,11 @@ export class ToolRegistry {
           path: target,
           fullPage: stringArg(args, 'fullPage') === 'true',
         })
-        return { ok: true, output: formatPreviewSnapshot(snapshot) }
+        return {
+          ok: true,
+          output: formatPreviewSnapshot(snapshot),
+          images: snapshot.screenshot ? [snapshot.screenshot] : undefined,
+        }
       }
 
       const path = stringArg(args, 'path')

@@ -30,6 +30,9 @@ import { TerminalManager } from './terminal'
 import { capturePage } from './browser'
 import { ProjectSecrets } from './project-secrets'
 import { ScreenshotStore } from './screenshots'
+
+/** Above this the capture stays a file/URL instead of going into the prompt. */
+const MAX_ATTACHED_IMAGE_BYTES = 1_500_000
 import { deleteUserAccount } from './admin'
 import { UsageLedger } from './usage'
 import { createRoutes } from './routes'
@@ -430,6 +433,11 @@ async function main() {
           failedRequests: capture.failedRequests,
           screenshotPath: join(config.dataDir, 'screenshots', projectId, saved.name),
           screenshotUrl: `/api/projects/${projectId}/screenshots/${encodeURIComponent(saved.name)}`,
+          // Attached to the conversation only when the run's model supports vision.
+          screenshot:
+            saved.bytes <= MAX_ATTACHED_IMAGE_BYTES
+              ? { mimeType: 'image/png', base64: capture.png.toString('base64') }
+              : undefined,
           bytes: saved.bytes,
         }
       },

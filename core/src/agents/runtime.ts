@@ -185,7 +185,10 @@ export class AgentRun {
 
   async run(): Promise<RunResult> {
     const descriptor = roleDescriptor(this.options.role)
-    const modelId = this.options.gateway.getModel(this.options.model).id
+    const model = this.options.gateway.getModel(this.options.model)
+    const modelId = model.id
+    // Only vision models get the pixels; everyone else keeps the text findings.
+    const seesImages = Boolean(model.supportsVision)
     const tools = this.options.tools ?? toolDefinitions()
     const maxSteps = this.options.maxSteps ?? 12
     const messages: ChatMessage[] = [
@@ -320,6 +323,14 @@ export class AgentRun {
               ? output
               : `ERROR: ${outcome.blocked ? 'Blocked by policy. ' : ''}${output}`,
           })
+          if (outcome.images?.length && seesImages) {
+            messages.push({
+              role: 'user',
+              content:
+                'The preview screenshot is attached. Inspect it for visual problems (layout, spacing, contrast, clipped or missing content) and fix what you find; the console and layout findings are in the tool result above.',
+              images: outcome.images,
+            })
+          }
         }
         finalText = text.trim()
       }
