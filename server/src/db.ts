@@ -151,6 +151,27 @@ CREATE TABLE IF NOT EXISTS budget_alerts (
 CREATE INDEX IF NOT EXISTS idx_budget_alerts_created ON budget_alerts(created_at);
 `),
   },
+  {
+    version: 8,
+    name: 'budget history and blocked runs',
+    up: (db) =>
+      db.exec(`
+CREATE TABLE IF NOT EXISTS budget_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  window_kind TEXT NOT NULL,
+  before_limit_usd REAL,
+  after_limit_usd REAL,
+  actor_id TEXT,
+  reason TEXT,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_budget_history_user ON budget_history(user_id, at);
+ALTER TABLE budget_blocks ADD COLUMN run_id TEXT;
+ALTER TABLE budget_blocks ADD COLUMN source TEXT NOT NULL DEFAULT 'call';
+`),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version

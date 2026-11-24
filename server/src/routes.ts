@@ -621,7 +621,20 @@ export function createRoutes(app: App): Router {
     const runId = `arun_${randomUUID().slice(0, 12)}`
     // Atomic check-and-reserve: parallel runs cannot claim the same allowance.
     const budget = app.usage.reserveRun(ctx.user.id, runId)
-    if (!budget.ok) throw new HttpError(budget.status, budget.reason)
+    if (!budget.ok) {
+      if (budget.block) {
+        app.usage.recordBlock({
+          userId: ctx.user.id,
+          window: budget.block.window,
+          modelId: 'run',
+          limitUsd: budget.block.limitUsd,
+          spentUsd: budget.block.spentUsd,
+          runId,
+          source: 'run',
+        })
+      }
+      throw new HttpError(budget.status, budget.reason)
+    }
     try {
       // Snapshot before the first edit so the run's changes can be reviewed per hunk.
       await app.reviews.checkpoint(runId, workspaceRoot).catch(() => undefined)
@@ -1321,7 +1334,8 @@ export function createRoutes(app: App): Router {
   router.put('/api/admin/users/:id/budget', admin(async (ctx) => {
     const user = app.db.get<{ id: string }>('SELECT id FROM users WHERE id = ?', ctx.params.id)
     if (!user) throw new HttpError(404, 'User not found')
-    const body = await ctx.body<{ monthlyLimitUsd?: unknown; dailyLimitUsd?: unknown }>()
+    const body = await ctx.body<{ monthlyLimitUsd?: unknown; dailyLimitUsd?: unknown; reason?: unknown }>()
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : undefined
     const hasMonthly = Object.prototype.hasOwnProperty.call(body, 'monthlyLimitUsd')
     const hasDaily = Object.prototype.hasOwnProperty.call(body, 'dailyLimitUsd')
     if (!hasMonthly && !hasDaily) {
@@ -1337,8 +1351,8 @@ export function createRoutes(app: App): Router {
     }
     const limit = hasMonthly ? parseLimit(body.monthlyLimitUsd, 'monthlyLimitUsd') : undefined
     const dailyLimit = hasDaily ? parseLimit(body.dailyLimitUsd, 'dailyLimitUsd') : undefined
-    if (limit !== undefined) app.usage.setBudget(ctx.params.id, limit, ctx.user.id)
-    if (dailyLimit !== undefined) app.usage.setDailyBudget(ctx.params.id, dailyLimit, ctx.user.id)
+    if (limit !== undefined) app.usage.setBudget(ctx.params.id, limit, ctx.user.id, reason)
+    if (dailyLimit !== undefined) app.usage.setDailyBudget(ctx.params.id, dailyLimit, ctx.user.id, reason)
     app.audit(
       ctx.user.id,
       'admin.budget_set',
@@ -1349,11 +1363,38 @@ export function createRoutes(app: App): Router {
     return json({ ok: true, budget: app.usage.budgetFor(ctx.params.id) })
   }))
 
+  router.get('/api/admin/users/:id/budget/history', admin(async (ctx) => {
+    const user = app.db.get<{ id: string; email: string }>('SELECT id, email FROM users WHERE id = ?', ctx.params.id)
+    if (!user) throw new HttpError(404, 'User not found')
+    const changes: Array<Record<string, unknown> & { kind: 'change' }> = app.db
+      .all<Record<string, unknown>>(
+        `SELECT h.id, h.action, h.window_kind, h.before_limit_usd, h.after_limit_usd, h.reason, h.at,
+                a.email AS actor_email
+         FROM budget_history h LEFT JOIN users a ON a.id = h.actor_id
+         WHERE h.user_id = ? ORDER BY h.at DESC LIMIT 100`,
+        ctx.params.id,
+      )
+      .map((row) => ({ ...row, kind: 'change' as const }))
+    const blocks: Array<Record<string, unknown> & { kind: 'block' }> = app.db
+      .all<Record<string, unknown>>(
+        `SELECT id, window_kind, model_id, limit_usd, spent_usd, run_id, source, at
+         FROM budget_blocks WHERE user_id = ? ORDER BY at DESC LIMIT 100`,
+        ctx.params.id,
+      )
+      .map((row) => ({ ...row, kind: 'block' as const }))
+    const events = [...changes, ...blocks]
+      .sort((a, b) => Number(b.at) - Number(a.at))
+      .slice(0, 100)
+    return json({ email: user.email, events })
+  }))
+
   router.post('/api/admin/users/:id/budget/reset', admin(async (ctx) => {
     const user = app.db.get<{ id: string }>('SELECT id FROM users WHERE id = ?', ctx.params.id)
     if (!user) throw new HttpError(404, 'User not found')
-    app.usage.resetBudget(ctx.params.id, ctx.user.id)
-    app.audit(ctx.user.id, 'admin.budget_reset', ctx.params.id, {}, ctx.ip)
+    const body = await ctx.body<{ reason?: unknown }>()
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : undefined
+    app.usage.resetBudget(ctx.params.id, ctx.user.id, reason)
+    app.audit(ctx.user.id, 'admin.budget_reset', ctx.params.id, { reason: reason ?? null }, ctx.ip)
     return json({ ok: true, budget: app.usage.budgetFor(ctx.params.id) })
   }))
 

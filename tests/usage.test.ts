@@ -318,6 +318,65 @@ describe('per-user monthly budget', () => {
     ).toEqual([{ threshold: 80 }, { threshold: 95 }, { threshold: 100 }])
   })
 
+  test('records changes with before/after, actor and reason, and logs run blocks', () => {
+    db.run(
+      "INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u9', 'u9@example.com', 'x', 'user', 'free', ?)",
+      NOW,
+    )
+    ledger.setBudget('u9', 5, 'admin', 'trial uplift')
+    ledger.setDailyBudget('u9', 2, 'admin2', 'burst for demo')
+    ledger.setBudget('u9', 8, 'admin')
+    ledger.resetBudget('u9', 'admin', 'support reset')
+
+    const rows = db.all<{
+      action: string
+      window_kind: string
+      before_limit_usd: number | null
+      after_limit_usd: number | null
+      actor_id: string
+      reason: string | null
+    }>(
+      "SELECT action, window_kind, before_limit_usd, after_limit_usd, actor_id, reason FROM budget_history WHERE user_id = 'u9' ORDER BY id",
+    )
+    expect(rows).toHaveLength(4)
+    expect(rows[0]).toMatchObject({
+      action: 'set_monthly',
+      window_kind: 'monthly',
+      before_limit_usd: null,
+      after_limit_usd: 5,
+      actor_id: 'admin',
+      reason: 'trial uplift',
+    })
+    expect(rows[1]).toMatchObject({
+      action: 'set_daily',
+      window_kind: 'daily',
+      before_limit_usd: null,
+      after_limit_usd: 2,
+      reason: 'burst for demo',
+    })
+    expect(rows[2]).toMatchObject({
+      action: 'set_monthly',
+      before_limit_usd: 5,
+      after_limit_usd: 8,
+      reason: null,
+    })
+    expect(rows[3]).toMatchObject({ action: 'reset', before_limit_usd: 8, after_limit_usd: 8 })
+
+    ledger.recordBlock({
+      userId: 'u9',
+      window: 'daily',
+      modelId: 'run',
+      limitUsd: 2,
+      spentUsd: 2,
+      runId: 'run-9',
+      source: 'run',
+    })
+    const block = db.get<{ window_kind: string; run_id: string; source: string; limit_usd: number }>(
+      "SELECT window_kind, run_id, source, limit_usd FROM budget_blocks WHERE user_id = 'u9'",
+    )
+    expect(block).toMatchObject({ window_kind: 'daily', run_id: 'run-9', source: 'run', limit_usd: 2 })
+  })
+
   test('a user with no allotment anywhere is unlimited by the budget gate', () => {
     db.run("INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u2', 'u2@example.com', 'x', 'user', 'free', ?)", NOW)
     const budget = ledger.budgetFor('u2', NOW)

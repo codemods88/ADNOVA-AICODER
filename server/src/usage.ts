@@ -296,7 +296,14 @@ export class UsageLedger {
     userId: string,
     runId: string,
     now = Date.now(),
-  ): { ok: true; budget: UserBudget } | { ok: false; status: number; reason: string } {
+  ):
+    | { ok: true; budget: UserBudget }
+    | {
+        ok: false
+        status: number
+        reason: string
+        block: { window: 'monthly' | 'daily'; limitUsd: number; spentUsd: number }
+      } {
     return this.db.transaction(() => {
       this.db.run('DELETE FROM budget_reservations WHERE created_at < ?', now - RESERVATION_TTL_MS)
       const budget = this.budgetFor(userId, now)
@@ -318,6 +325,11 @@ export class UsageLedger {
             `Daily budget reached: $${budget.spentTodayUsd.toFixed(2)} of $${budget.dailyLimitUsd.toFixed(2)} used today (UTC).` +
             (dailyReserved > 0 ? ` $${dailyReserved.toFixed(2)} is reserved by running agents.` : '') +
             ' It resets at midnight UTC; an administrator can raise the daily burst limit under Admin → Users.',
+          block: {
+            window: 'daily' as const,
+            limitUsd: budget.dailyLimitUsd,
+            spentUsd: budget.spentTodayUsd,
+          },
         }
       }
       if (budget.limitUsd > 0 && monthlyLeft <= 0) {
@@ -329,6 +341,11 @@ export class UsageLedger {
             `Monthly budget reached: $${budget.spentUsd.toFixed(2)} of $${budget.limitUsd.toFixed(2)} used.` +
             (monthlyReserved > 0 ? ` $${monthlyReserved.toFixed(2)} is reserved by running agents.` : '') +
             ` It resets on ${resets} (UTC); an administrator can raise the allotment under Admin → Users.`,
+          block: {
+            window: 'monthly' as const,
+            limitUsd: budget.limitUsd,
+            spentUsd: budget.spentUsd,
+          },
         }
       }
 
@@ -358,16 +375,22 @@ export class UsageLedger {
       modelId: string
       limitUsd: number
       spentUsd: number
+      runId?: string
+      source?: 'call' | 'run'
     },
     at = Date.now(),
   ): void {
     this.db.run(
-      'INSERT INTO budget_blocks (user_id, window_kind, model_id, limit_usd, spent_usd, at) VALUES (?, ?, ?, ?, ?, ?)',
+      `INSERT INTO budget_blocks
+         (user_id, window_kind, model_id, limit_usd, spent_usd, run_id, source, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       record.userId ?? null,
       record.window,
       record.modelId,
       record.limitUsd,
       record.spentUsd,
+      record.runId ?? null,
+      record.source ?? 'call',
       at,
     )
   }
@@ -455,8 +478,37 @@ export class UsageLedger {
     return { ok: true, budget }
   }
 
+  private recordBudgetHistory(entry: {
+    userId: string
+    action: string
+    window: 'monthly' | 'daily'
+    beforeUsd: number | null
+    afterUsd: number | null
+    actorId: string
+    reason?: string
+  }): void {
+    this.db.run(
+      `INSERT INTO budget_history
+         (user_id, action, window_kind, before_limit_usd, after_limit_usd, actor_id, reason, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      entry.userId,
+      entry.action,
+      entry.window,
+      entry.beforeUsd,
+      entry.afterUsd,
+      entry.actorId,
+      entry.reason ? entry.reason.slice(0, 500) : null,
+      Date.now(),
+    )
+  }
+
   /** null or 0 clears the override so the user inherits the plan allotment. */
-  setBudget(userId: string, limitUsd: number | null, adminId: string): void {
+  setBudget(userId: string, limitUsd: number | null, adminId: string, reason?: string): void {
+    const before =
+      this.db.get<{ monthly_limit_usd: number | null }>(
+        'SELECT monthly_limit_usd FROM user_budgets WHERE user_id = ?',
+        userId,
+      )?.monthly_limit_usd ?? null
     this.db.run(
       `INSERT INTO user_budgets (user_id, monthly_limit_usd, daily_limit_usd, period_start, updated_at, updated_by)
        VALUES (?, ?, NULL, NULL, ?, ?)
@@ -470,10 +522,24 @@ export class UsageLedger {
       Date.now(),
       adminId,
     )
+    this.recordBudgetHistory({
+      userId,
+      action: 'set_monthly',
+      window: 'monthly',
+      beforeUsd: before === null ? null : Number(before),
+      afterUsd: limitUsd !== null && limitUsd > 0 ? limitUsd : null,
+      actorId: adminId,
+      reason,
+    })
   }
 
   /** null or 0 removes the daily burst limit; the monthly override is untouched. */
-  setDailyBudget(userId: string, limitUsd: number | null, adminId: string): void {
+  setDailyBudget(userId: string, limitUsd: number | null, adminId: string, reason?: string): void {
+    const before =
+      this.db.get<{ daily_limit_usd: number | null }>(
+        'SELECT daily_limit_usd FROM user_budgets WHERE user_id = ?',
+        userId,
+      )?.daily_limit_usd ?? null
     this.db.run(
       `INSERT INTO user_budgets (user_id, monthly_limit_usd, daily_limit_usd, period_start, updated_at, updated_by)
        VALUES (?, NULL, ?, NULL, ?, ?)
@@ -486,10 +552,24 @@ export class UsageLedger {
       Date.now(),
       adminId,
     )
+    this.recordBudgetHistory({
+      userId,
+      action: 'set_daily',
+      window: 'daily',
+      beforeUsd: before === null ? null : Number(before),
+      afterUsd: limitUsd !== null && limitUsd > 0 ? limitUsd : null,
+      actorId: adminId,
+      reason,
+    })
   }
 
   /** Starts a fresh spending window without changing the limit. */
-  resetBudget(userId: string, adminId: string): void {
+  resetBudget(userId: string, adminId: string, reason?: string): void {
+    const before =
+      this.db.get<{ monthly_limit_usd: number | null }>(
+        'SELECT monthly_limit_usd FROM user_budgets WHERE user_id = ?',
+        userId,
+      )?.monthly_limit_usd ?? null
     const now = Date.now()
     this.db.run(
       `INSERT INTO user_budgets (user_id, monthly_limit_usd, period_start, updated_at, updated_by)
@@ -503,6 +583,15 @@ export class UsageLedger {
       now,
       adminId,
     )
+    this.recordBudgetHistory({
+      userId,
+      action: 'reset',
+      window: 'monthly',
+      beforeUsd: before === null ? null : Number(before),
+      afterUsd: before === null ? null : Number(before),
+      actorId: adminId,
+      reason,
+    })
   }
 
   tokensTodayFor(userId: string): number {

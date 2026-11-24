@@ -525,11 +525,23 @@ describe('administration', () => {
 
     const budget = await admin.request(`/api/admin/users/${createdId}/budget`, {
       method: 'PUT',
-      body: { monthlyLimitUsd: 12.5 },
+      body: { monthlyLimitUsd: 12.5, reason: 'support test' },
     })
     expect(budget.status).toBe(200)
     expect(budget.body.budget.limitUsd).toBe(12.5)
     expect(budget.body.budget.source).toBe('user')
+
+    const history = await admin.request(`/api/admin/users/${createdId}/budget/history`)
+    expect(history.status).toBe(200)
+    const change = (history.body.events as Array<Record<string, unknown>>).find(
+      (event) => event.kind === 'change' && event.action === 'set_monthly',
+    )
+    expect(change).toMatchObject({
+      before_limit_usd: null,
+      after_limit_usd: 12.5,
+      actor_email: 'root@adnova.test',
+      reason: 'support test',
+    })
 
     const withBudget = await admin.request('/api/admin/users')
     const budgetRow = (

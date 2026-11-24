@@ -74,6 +74,22 @@ interface BudgetAlertRow {
   created_at: number
 }
 
+interface BudgetHistoryEvent {
+  kind: 'change' | 'block'
+  at: number
+  action?: string
+  window_kind: 'monthly' | 'daily'
+  before_limit_usd?: number | null
+  after_limit_usd?: number | null
+  actor_email?: string | null
+  reason?: string | null
+  limit_usd?: number
+  spent_usd?: number
+  run_id?: string | null
+  source?: string | null
+  model_id?: string | null
+}
+
 interface AuditRow {
   id: number
   actor_id: string | null
@@ -95,6 +111,7 @@ export function AdminScreen({
   const [campaigns, setCampaigns] = useState<CampaignRow[]>([])
   const [audit, setAudit] = useState<AuditRow[]>([])
   const [alerts, setAlerts] = useState<BudgetAlertRow[]>([])
+  const [history, setHistory] = useState<{ email: string; events: BudgetHistoryEvent[] } | null>(null)
   const [tab, setTab] = useState<'overview' | 'users' | 'ads' | 'audit'>('overview')
   const [campaignForm, setCampaignForm] = useState({ name: '', advertiser: '', body: '', url: '', slot: 'sidebar' })
   const [userForm, setUserForm] = useState({ email: '', name: '', password: '', role: 'user' })
@@ -174,10 +191,11 @@ export function AdminScreen({
     )
     if (answer === null) return
     const value = answer.trim()
+    const reason = window.prompt('Reason for the change (optional)') ?? ''
     try {
       await api(`/api/admin/users/${user.id}/budget`, {
         method: 'PUT',
-        body: { monthlyLimitUsd: value === '' ? null : Number(value) },
+        body: { monthlyLimitUsd: value === '' ? null : Number(value), reason },
       })
       await load()
       notify('Budget updated')
@@ -193,10 +211,11 @@ export function AdminScreen({
     )
     if (answer === null) return
     const value = answer.trim()
+    const reason = window.prompt('Reason for the change (optional)') ?? ''
     try {
       await api(`/api/admin/users/${user.id}/budget`, {
         method: 'PUT',
-        body: { dailyLimitUsd: value === '' ? null : Number(value) },
+        body: { dailyLimitUsd: value === '' ? null : Number(value), reason },
       })
       await load()
       notify('Daily limit updated')
@@ -207,12 +226,24 @@ export function AdminScreen({
 
   const resetBudget = async (user: UserRow) => {
     if (!window.confirm(`Start a fresh spending window for ${user.email}? Usage so far this month stops counting against their budget.`)) return
+    const reason = window.prompt('Reason for the reset (optional)') ?? ''
     try {
-      await api(`/api/admin/users/${user.id}/budget/reset`, { method: 'POST', body: {} })
+      await api(`/api/admin/users/${user.id}/budget/reset`, { method: 'POST', body: { reason } })
       await load()
       notify('Budget window reset')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not reset the budget', 'err')
+    }
+  }
+
+  const openHistory = async (user: UserRow) => {
+    try {
+      const data = await api<{ email: string; events: BudgetHistoryEvent[] }>(
+        `/api/admin/users/${user.id}/budget/history`,
+      )
+      setHistory({ email: data.email, events: data.events })
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not load the budget history', 'err')
     }
   }
 
@@ -490,6 +521,7 @@ export function AdminScreen({
                         <div className="row" style={{ gap: 4, marginTop: 4, flexWrap: 'wrap' }}>
                           <button className="btn btn-sm" onClick={() => void setBudget(user)}>Set</button>
                           <button className="btn btn-sm btn-ghost" onClick={() => void setDailyBudget(user)}>Daily</button>
+                          <button className="btn btn-sm btn-ghost" onClick={() => void openHistory(user)}>History</button>
                           <button
                             className="btn btn-sm btn-ghost"
                             disabled={!user.budget.limitUsd}
@@ -519,6 +551,60 @@ export function AdminScreen({
               </tbody>
             </table>
           </section>
+
+          {history && (
+            <section className="card panel-pad" style={{ marginTop: 16 }}>
+              <div className="row-between" style={{ marginBottom: 10 }}>
+                <h2 style={{ margin: 0, fontSize: 15 }}>Budget history — {history.email}</h2>
+                <button className="btn btn-sm btn-ghost" onClick={() => setHistory(null)}>Close</button>
+              </div>
+              {history.events.length === 0 ? (
+                <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>No changes or blocks recorded.</p>
+              ) : (
+                <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+                  {history.events.map((event, index) => (
+                    <li
+                      key={`${event.kind}-${event.at}-${index}`}
+                      style={{
+                        padding: '8px 0',
+                        borderTop: index ? '1px solid rgba(127,127,127,0.22)' : undefined,
+                      }}
+                    >
+                      <div style={{ fontSize: 13 }}>
+                        {event.kind === 'block' ? (
+                          <>
+                            Blocked by the <strong>{event.window_kind}</strong> window:{' '}
+                            {formatMoney(event.spent_usd ?? 0)} of {formatMoney(event.limit_usd ?? 0)} used
+                            {event.run_id ? <> · <span className="mono">{event.run_id}</span></> : null}{' '}
+                            <span className="dim">
+                              {event.source === 'run' ? '(run start)' : '(model call)'}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <strong>
+                              {event.action === 'reset'
+                                ? 'Window reset'
+                                : event.window_kind === 'daily'
+                                  ? 'Daily limit'
+                                  : 'Monthly limit'}
+                            </strong>{' '}
+                            {event.before_limit_usd ? formatMoney(event.before_limit_usd) : 'none'} →{' '}
+                            {event.after_limit_usd ? formatMoney(event.after_limit_usd) : 'none'}
+                          </>
+                        )}
+                      </div>
+                      <div className="dim" style={{ fontSize: 11.5 }}>
+                        {new Date(event.at).toLocaleString()}
+                        {event.actor_email ? ` · ${event.actor_email}` : ''}
+                        {event.reason ? ` · ${event.reason}` : ''}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
         </>
       )}
 

@@ -190,7 +190,10 @@ older than six hours (a crashed process) stop counting. A run also stops itself 
 spend it has produced crosses either limit, rather than only at the next start.
 
 Both are admin-only and written to the audit log as `admin.budget_set` / `admin.budget_reset`; a reset
-starts a fresh monthly window and does not touch the daily one.
+starts a fresh monthly window and does not touch the daily one. Both accept an optional `reason`
+(≤500 chars) and record every change in `budget_history` with the previous and new limit, the actor
+and the reason. `GET /api/admin/users/:id/budget/history` returns `{ email, events }` combining those
+changes with blocked runs/calls (`window_kind`, spend, limit, run id, source) newest first.
 
 Threshold crossings (80%, 95%, 100%) are recorded once per user, window and period in `budget_alerts`
 when usage is recorded, and `GET /api/admin/alerts` lists the 50 most recent with the account email.
