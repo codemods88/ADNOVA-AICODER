@@ -7,6 +7,12 @@ import { AdminScreen } from './screens/Admin'
 import { SettingsScreen } from './screens/Settings'
 import { ChatIcon, LogoutIcon, MoonIcon, SunIcon } from './components/Icons'
 import { Logo } from './components/Logo'
+import {
+  alertCountLastDay,
+  freshBudgetAlerts,
+  rememberAlertIds,
+  type AdminBudgetAlert,
+} from './budgetAlerts'
 
 export type Theme = 'dark' | 'light'
 export type View = 'projects' | 'workspace' | 'admin' | 'settings'
@@ -36,6 +42,7 @@ export function App() {
   )
   const [toasts, setToasts] = useState<Toast[]>([])
   const [budget, setBudget] = useState<BudgetView | null>(null)
+  const [adminAlertCount, setAdminAlertCount] = useState(0)
 
   const notify = useCallback((message: string, kind: 'ok' | 'err' = 'ok') => {
     const id = Date.now() + Math.random()
@@ -152,6 +159,56 @@ export function App() {
     setView('projects')
   }
 
+  // Admins get a badge for the last day's alerts and one toast per new alert
+  // id; the seen ids persist per admin so polling and reloads stay quiet.
+  useEffect(() => {
+    if (!me || me.user.role !== 'admin') return
+    let cancelled = false
+    const check = async () => {
+      try {
+        const data = await api<{ alerts: AdminBudgetAlert[] }>('/api/admin/alerts')
+        if (cancelled) return
+        setAdminAlertCount(alertCountLastDay(data.alerts))
+        const storageKey = `adnova.adminBudgetAlerts.${me.user.id}`
+        let seen: number[] = []
+        let firstVisit = true
+        try {
+          const raw = localStorage.getItem(storageKey)
+          if (raw) {
+            seen = JSON.parse(raw)
+            firstVisit = false
+          }
+        } catch {
+          seen = []
+        }
+        const fresh = freshBudgetAlerts(data.alerts, seen)
+        // The first visit records the existing backlog without replaying it.
+        if (firstVisit && fresh.length) {
+          localStorage.setItem(storageKey, JSON.stringify(rememberAlertIds(seen, data.alerts)))
+          return
+        }
+        for (const alert of fresh) {
+          notify(
+            `${alert.email ?? 'A user'} reached ${alert.threshold}% of their ${alert.window_kind} budget: ` +
+              `$${alert.spent_usd.toFixed(2)} of $${alert.limit_usd.toFixed(2)}.`,
+            'err',
+          )
+        }
+        if (fresh.length) {
+          localStorage.setItem(storageKey, JSON.stringify(rememberAlertIds(seen, data.alerts)))
+        }
+      } catch {
+        /* alerts are advisory; ignore transient failures */
+      }
+    }
+    void check()
+    const timer = setInterval(check, 60_000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [me, notify])
+
   if (booting) {
     return (
       <div className="auth-shell">
@@ -209,6 +266,15 @@ export function App() {
           {me.user.role === 'admin' && (
             <button className={view === 'admin' ? 'active' : ''} onClick={() => setView('admin')}>
               Admin
+              {adminAlertCount > 0 && (
+                <span
+                  className="badge badge-accent"
+                  style={{ marginLeft: 6 }}
+                  title={`${adminAlertCount} budget alert${adminAlertCount === 1 ? '' : 's'} in the last 24 hours`}
+                >
+                  {adminAlertCount}
+                </span>
+              )}
             </button>
           )}
           <button className={view === 'settings' ? 'active' : ''} onClick={() => setView('settings')}>

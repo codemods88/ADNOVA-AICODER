@@ -198,6 +198,9 @@ changes with blocked runs/calls (`window_kind`, spend, limit, run id, source) ne
 Threshold crossings (80%, 95%, 100%) are recorded once per user, window and period in `budget_alerts`
 when usage is recorded, and `GET /api/admin/alerts` lists the 50 most recent with the account email.
 The web client polls `/api/usage` for the global badge and shows one toast per threshold and period.
+Admins also poll `/api/admin/alerts` from the app shell: the Admin tab shows a badge for the last
+24 hours' alerts and each unseen alert id (persisted per admin in localStorage) produces one toast;
+the first visit records the existing backlog without replaying it.
 
 `GET /api/admin/overview` also returns `usage.recentBlocks` (the 10 newest refusals with account,
 window, spend, limit, source, run/model id and time) and `usage.blockedLast24h`, so gateway blocks on
