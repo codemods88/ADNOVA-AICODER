@@ -20,7 +20,7 @@ export class Db {
   }
 
   migrate(): void {
-    this.raw.exec(SCHEMA)
+    runMigrations(this)
   }
 
   get<T>(sql: string, ...params: unknown[]): T | null {
@@ -50,6 +50,42 @@ export class Db {
   close(): void {
     this.raw.close()
   }
+}
+
+export interface Migration {
+  /** Must increase by one per change; recorded in PRAGMA user_version. */
+  version: number
+  name: string
+  up(db: Db): void
+}
+
+/**
+ * Forward-only schema history. Append a new entry for every schema change so
+ * existing installs are upgraded on startup instead of relying on CREATE TABLE.
+ */
+const MIGRATIONS: Migration[] = [
+  { version: 1, name: 'baseline schema', up: (db) => db.exec(SCHEMA) },
+]
+
+export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version
+
+/**
+ * Applies pending migrations in version order and records progress in
+ * PRAGMA user_version. Each migration runs in its own transaction, so a failed
+ * one leaves the database at the previous version.
+ */
+export function runMigrations(db: Db, migrations: Migration[] = MIGRATIONS): number {
+  const row = db.raw.query('PRAGMA user_version').get() as { user_version?: number } | null
+  let current = Number(row?.user_version ?? 0)
+  for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
+    if (migration.version <= current) continue
+    db.transaction(() => {
+      migration.up(db)
+      db.exec(`PRAGMA user_version = ${Math.trunc(migration.version)}`)
+    })
+    current = migration.version
+  }
+  return current
 }
 
 const SCHEMA = `
