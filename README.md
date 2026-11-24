@@ -80,7 +80,9 @@ The CLI uses the same HTTP API and permission model as the web and desktop clien
    Write-capable agents are serialised; read-only agents may run in parallel.
 4. Every tool call and result is streamed to the UI and persisted, so you can see exactly what
    happened and what it cost.
-5. Risky actions (file deletion, overwrites, `git push`, `rm -rf`, SQL drops, deployments) pause
+5. After a batch of edits the run executes the project's own `typecheck`, `test` or `build` script
+   and feeds failures back to the model; the run only reports success once that check passes.
+6. Risky actions (file deletion, overwrites, `git push`, `rm -rf`, SQL drops, deployments) pause
    the run until you approve them.
 
 ## Safety defaults
@@ -89,7 +91,8 @@ The CLI uses the same HTTP API and permission model as the web and desktop clien
 - Command execution is confined to the project workspace, with a scrubbed environment and
   `prlimit` caps; a Docker sandbox mode is available for multi-tenant deployments.
 - Path traversal, secret-looking file content and host-damaging commands are refused.
-- Paid models are blocked while `ADNOVA_SPEND_LIMIT_USD` is `0` (the default).
+- A provider key makes its paid models available. With `ADNOVA_SPEND_LIMIT_USD=0` there is no
+  spending cap; Settings and the admin overview say so plainly.
 - Advertising is off; when enabled it is isolated from project content and never receives code.
 
 Read [SECURITY.md](SECURITY.md) before exposing an instance to the internet.

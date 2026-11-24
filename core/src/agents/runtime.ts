@@ -13,6 +13,8 @@ import type { ToolRequest } from '../tools'
 import { EventBus, roleDescriptor } from './roles'
 import type { AgentEvent, AgentRole } from './roles'
 import { EMPTY_USAGE, addUsage } from '../pricing'
+import { detectVerifyCommand, runVerification } from '../verify'
+import type { VerifyOutcome, VerifyPlan } from '../verify'
 import { randomUUID } from 'node:crypto'
 
 export interface AgentRunOptions {
@@ -37,6 +39,13 @@ export interface AgentRunOptions {
   eventRunId?: string
   /** Sub-agent runs report completion through task_finished instead. */
   emitRunFinished?: boolean
+  /**
+   * Run the project's own typecheck/test/build after edits and let the model
+   * fix failures. On by default; skipped when no such script exists.
+   */
+  verify?: boolean
+  /** Verification rounds before the run is reported failed (default 2). */
+  verifyAttempts?: number
   /** Artifact sink and integration credentials provided by the host. */
   saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
   githubToken?: string
@@ -140,6 +149,29 @@ export class AgentRun {
     return new Promise<boolean>((resolve) => this.pendingApprovals.set(request.callId, resolve))
   }
 
+  /** Runs the project's check and reports it like a tool call. */
+  private async verifyProject(
+    plan: VerifyPlan,
+    round: number,
+    signal?: AbortSignal,
+  ): Promise<VerifyOutcome | null> {
+    const callId = `verify_${round}`
+    this.emit({ type: 'tool_call', callId, name: 'verify_project', args: { command: plan.command } })
+    const started = Date.now()
+    const outcome = await runVerification(this.options.runner, this.options.workspace, signal)
+    this.emit({
+      type: 'tool_result',
+      callId,
+      name: 'verify_project',
+      ok: Boolean(outcome?.ok),
+      output: outcome
+        ? `${outcome.ok ? 'passed' : 'failed'} (exit ${outcome.exitCode})\n${outcome.output}`.trim()
+        : 'No typecheck, test or build script found.',
+      durationMs: Date.now() - started,
+    })
+    return outcome
+  }
+
   async run(): Promise<RunResult> {
     const descriptor = roleDescriptor(this.options.role)
     const modelId = this.options.gateway.getModel(this.options.model).id
@@ -160,6 +192,11 @@ export class AgentRun {
     let usage: TokenUsage = EMPTY_USAGE
     let costUsd = 0
     let finalText = ''
+    const maxVerifyRounds = Math.max(1, this.options.verifyAttempts ?? 2)
+    let verifyRounds = 0
+    let verifiedPlan: VerifyPlan | null = null
+    let edited = false
+    let verificationFailure: string | null = null
     this.status = 'running'
     this.emit({ type: 'run_started', role: this.options.role, task: this.options.task, modelId })
 
@@ -199,6 +236,27 @@ export class AgentRun {
 
         if (calls.length === 0) {
           finalText = text.trim()
+          // Re-detected each round so a project the agent just scaffolded is checked too.
+          const plan =
+            this.options.verify === false ? null : detectVerifyCommand(this.options.workspace)
+          if (plan && edited && verifyRounds < maxVerifyRounds) {
+            verifiedPlan = plan
+            verifyRounds += 1
+            const outcome = await this.verifyProject(plan, verifyRounds, signal)
+            if (outcome && !outcome.ok) {
+              if (verifyRounds >= maxVerifyRounds) {
+                verificationFailure = outcome.output || `exit ${outcome.exitCode}`
+                break
+              }
+              messages.push({
+                role: 'user',
+                content:
+                  `The project's ${plan.label} command failed. Fix the cause, then finish again.\n\n` +
+                  `Command: ${plan.command}\n\n${outcome.output || `(exit ${outcome.exitCode})`}`,
+              })
+              continue
+            }
+          }
           break
         }
 
@@ -224,6 +282,9 @@ export class AgentRun {
             githubApiBase: this.options.githubApiBase,
           })
           const durationMs = Date.now() - started
+          if (outcome.ok && ['write_file', 'replace_in_file', 'delete_file'].includes(call.function.name)) {
+            edited = true
+          }
           const output = outcome.output.slice(0, 12_000)
           this.emit({
             type: 'tool_result',
@@ -245,6 +306,28 @@ export class AgentRun {
         finalText = text.trim()
       }
 
+      if (verificationFailure !== null) {
+        this.status = 'failed'
+        this.completed = true
+        const summary = `Verification failed (${verifiedPlan?.command}):\n${verificationFailure.slice(0, 2000)}`
+        this.emit({ type: 'error', message: summary, fatal: true })
+        if (this.options.emitRunFinished !== false) {
+          this.emit({ type: 'run_finished', status: 'failed', summary })
+        }
+        return {
+          runId: this.id,
+          status: 'failed',
+          summary,
+          usage,
+          costUsd,
+          modelId,
+          messages,
+        }
+      }
+
+      if (verifiedPlan && verifyRounds > 0) {
+        finalText = `${finalText || 'Completed'}\n\nVerified: ${verifiedPlan.command} passed.`
+      }
       this.status = 'success'
       this.completed = true
       if (this.options.emitRunFinished !== false) {

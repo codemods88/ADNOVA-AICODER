@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -10,6 +10,7 @@ import {
   MockProvider,
   ModelGateway,
   defaultModelsFor,
+  detectVerifyCommand,
   type AgentEvent,
 } from '@adnova/core'
 
@@ -255,6 +256,126 @@ describe('multi-agent orchestration', () => {
     const finished = await waitForRun(orchestrator, run.id)
     expect(finished.subtasks).toHaveLength(1)
     expect(finished.subtasks[0]!.role).toBe('coding')
+  })
+})
+
+describe('automatic verification', () => {
+  async function makeProject(name: string): Promise<string> {
+    const dir = join(root, name)
+    await mkdir(dir, { recursive: true })
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({ name, scripts: { typecheck: 'node check.js' } }),
+    )
+    await writeFile(
+      join(dir, 'check.js'),
+      [
+        "const fs = require('node:fs')",
+        "if (!fs.existsSync('fixed.txt')) { console.error('fixed.txt is missing'); process.exit(1) }",
+        "console.log('typecheck ok')",
+      ].join('\n'),
+    )
+    return dir
+  }
+
+  function writeCall(id: string, path: string, content: string) {
+    return {
+      id,
+      type: 'function' as const,
+      function: { name: 'write_file', arguments: JSON.stringify({ path, content }) },
+    }
+  }
+
+  test('detects the project check and prefers typecheck', async () => {
+    const dir = await makeProject('verify-detect')
+    expect(detectVerifyCommand(dir)).toEqual({ command: 'bun run typecheck', label: 'typecheck' })
+    expect(detectVerifyCommand(root)).toBeNull()
+  })
+
+  test('feeds a failed check back and reports success only after the fix', async () => {
+    const dir = await makeProject('verify-fix')
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Add app.js',
+      workspace: dir,
+      gateway: makeGateway([
+        { toolCalls: [writeCall('w1', 'app.js', 'console.log(1)\n')] },
+        { text: 'Added app.js' },
+        { toolCalls: [writeCall('w2', 'fixed.txt', 'done\n')] },
+        { text: 'Fixed the check' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: dir, env: { PATH: process.env.PATH ?? '' } }),
+      bus,
+      autoApprove: true,
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('success')
+    expect(result.summary).toContain('Verified: bun run typecheck passed.')
+
+    const checks = events.filter((event) => event.type === 'tool_result' && event.name === 'verify_project')
+    expect(checks.map((event) => (event as { ok: boolean }).ok)).toEqual([false, true])
+    // The failure text was handed back to the model before it fixed the cause.
+    expect(
+      provider.calls[2]!.messages.some(
+        (message) => message.role === 'user' && message.content.includes('fixed.txt is missing'),
+      ),
+    ).toBe(true)
+  })
+
+  test('reports failure instead of success when the check never passes', async () => {
+    const dir = await makeProject('verify-fail')
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Add app.js',
+      workspace: dir,
+      gateway: makeGateway([
+        { toolCalls: [writeCall('w3', 'app.js', 'console.log(2)\n')] },
+        { text: 'Added app.js' },
+        { text: 'I could not fix it' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: dir, env: { PATH: process.env.PATH ?? '' } }),
+      bus,
+      autoApprove: true,
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('failed')
+    expect(result.summary).toContain('Verification failed (bun run typecheck)')
+    expect(result.summary).toContain('fixed.txt is missing')
+    const finished = events.filter((event) => event.type === 'run_finished')
+    expect(finished).toHaveLength(1)
+    expect((finished[0] as { status: string }).status).toBe('failed')
+  })
+
+  test('skips verification when the run made no edits', async () => {
+    const dir = await makeProject('verify-no-edits')
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Explain the project',
+      workspace: dir,
+      gateway: makeGateway([{ text: 'This project has a check.js' }]),
+      runner: new LocalCommandRunner({ cwd: dir, env: { PATH: process.env.PATH ?? '' } }),
+      bus,
+      autoApprove: true,
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('success')
+    expect(result.summary).toBe('This project has a check.js')
+    expect(events.some((event) => event.type === 'tool_result' && event.name === 'verify_project')).toBe(false)
   })
 })
 
