@@ -296,6 +296,30 @@ export function WorkspaceScreen({
     }
   }
 
+  const restoreRun = async () => {
+    if (!runId) return
+    if (
+      !window.confirm(
+        'Restore the workspace to the checkpoint taken before this run? Changes from this run and from later runs are discarded, and open files are closed.',
+      )
+    ) {
+      return
+    }
+    try {
+      const result = await api<{ restored: number; removed: number }>(`/api/runs/${runId}/restore`, {
+        method: 'POST',
+        body: {},
+      })
+      notify(`Restored ${result.restored} file(s) and removed ${result.removed}`)
+      setFiles([])
+      setActivePath(null)
+      setDiff(null)
+      setRefreshToken((value) => value + 1)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not restore the checkpoint', 'err')
+    }
+  }
+
   const openFile = (path: string, content: string, mtime: number) => {
     setFiles((current) => {
       const existing = current.find((file) => file.path === path)
@@ -536,6 +560,7 @@ export function WorkspaceScreen({
           onApprove={(callId, approved) => void approve(callId, approved)}
           onAnswer={(callId, reply) => void answer(callId, reply)}
           onReview={runId ? () => setReviewOpen(true) : undefined}
+          onRestore={runId ? () => void restoreRun() : undefined}
         />
         <div style={{ padding: '8px 12px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--muted)' }}>
           <span>Spend cap {formatMoney(me.spendLimitUsd)}</span>

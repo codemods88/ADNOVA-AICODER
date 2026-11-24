@@ -247,8 +247,43 @@ export class RunReviews {
     }
 
     const remaining = review.files.filter((file) => !decided.has(file.path)).length
-    if (remaining === 0) await rm(this.dir(runId), { recursive: true, force: true })
     return { kept, reverted, files: [...decided], remaining }
+  }
+
+  /**
+   * Puts the workspace back to the checkpoint taken before the run: edited and
+   * deleted files are restored, and text files the run added are removed.
+   */
+  async restore(runId: string, workspace: string): Promise<{ restored: number; removed: number }> {
+    const manifest = await this.manifest(runId)
+    if (!manifest) throw new ReviewError('No checkpoint was recorded for this run.', 404)
+    if (manifest.disabled) throw new ReviewError(manifest.disabled, 409)
+
+    const before = new Map<string, string>()
+    for (const path of manifest.files) {
+      before.set(path, await readFile(this.beforePath(runId, path), 'utf8'))
+    }
+    const current = await readTree(workspace)
+    if (current.tooLarge) {
+      throw new ReviewError('This project has too many files to restore from the checkpoint.', 409)
+    }
+
+    let restored = 0
+    for (const [path, content] of before) {
+      if (current.files.get(path) === content) continue
+      const target = resolveInside(workspace, path)
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+      await writeFile(target, content)
+      restored += 1
+    }
+
+    let removed = 0
+    for (const path of current.files.keys()) {
+      if (before.has(path)) continue
+      await unlink(resolveInside(workspace, path)).catch(() => undefined)
+      removed += 1
+    }
+    return { restored, removed }
   }
 
   /** Drops checkpoints that were never reviewed so the data dir stays small. */

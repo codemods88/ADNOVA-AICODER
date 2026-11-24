@@ -63,6 +63,7 @@ export function ChatPanel({
   onApprove,
   onAnswer,
   onReview,
+  onRestore,
 }: {
   models: ModelInfo[]
   modelId: string
@@ -84,6 +85,7 @@ export function ChatPanel({
   onApprove: (callId: string, approved: boolean) => void
   onAnswer: (callId: string, answer: string | null) => void
   onReview?: () => void
+  onRestore?: () => void
 }) {
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState('')
@@ -136,6 +138,15 @@ export function ChatPanel({
               >
                 {verification.verified ? 'Verified' : 'Unverified'}
               </span>
+            )}
+            {onRestore && (status === 'success' || status === 'failed' || status === 'cancelled') && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={onRestore}
+                title="Undo every change from this run using its checkpoint"
+              >
+                Restore
+              </button>
             )}
             {onReview && (status === 'success' || status === 'failed' || status === 'cancelled') && (
               <button

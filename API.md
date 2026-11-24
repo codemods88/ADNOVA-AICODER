@@ -94,6 +94,7 @@ requires interactive approval and a configured remote.
 | POST | `/api/runs/:id/answer` | `{ callId, answer }` for an `ask_user` question; `answer: null` dismisses it |
 | GET | `/api/runs/:id/review` | The run's cumulative diff split into hunks; 404 when no checkpoint exists |
 | POST | `/api/runs/:id/review` | `{ files: [{ path, hash, accepted: [hunkIndexes] }] }` — keeps accepted hunks, restores the rest from the checkpoint |
+| POST | `/api/runs/:id/restore` | Undoes the whole run: restores checkpointed files and removes text files it added. 409 while the run is live |
 
 ### Event types
 

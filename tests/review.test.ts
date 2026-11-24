@@ -87,7 +87,32 @@ describe('run change review', () => {
     // A rejected added file is removed again, and a rejected deletion is restored.
     expect(await Bun.file(join(dir, 'new.txt')).exists()).toBe(false)
     expect(await readFile(join(dir, 'old.txt'), 'utf8')).toBe('remove me\n')
-    expect((await reviews.diff('run_two', dir)).available).toBe(false)
+    const afterReview = await reviews.diff('run_two', dir)
+    expect(afterReview.available).toBe(true)
+    expect(afterReview.files.map((file) => file.path)).toEqual(multiHunk ? ['src/app.ts'] : [])
+  })
+
+  test('restores the workspace to the checkpoint taken before the run', async () => {
+    const dir = await project('five')
+    const original = await readFile(join(dir, 'src/app.ts'), 'utf8')
+    await writeFile(join(dir, 'old.txt'), 'keep me\n')
+    await reviews.checkpoint('run_five', dir)
+
+    await writeFile(join(dir, 'src/app.ts'), original.replace('line 4\n', 'line 4 edited\n'))
+    await writeFile(join(dir, 'added.txt'), 'new file\n')
+    await unlink(join(dir, 'old.txt'))
+
+    const result = await reviews.restore('run_five', dir)
+    expect(result.restored).toBe(2)
+    expect(result.removed).toBe(1)
+    expect(await readFile(join(dir, 'src/app.ts'), 'utf8')).toBe(original)
+    expect(await readFile(join(dir, 'old.txt'), 'utf8')).toBe('keep me\n')
+    expect(await Bun.file(join(dir, 'added.txt')).exists()).toBe(false)
+
+    // Restoring twice is a no-op, and the checkpoint stays for later reviews.
+    expect(await reviews.restore('run_five', dir)).toEqual({ restored: 0, removed: 0 })
+    expect((await reviews.diff('run_five', dir)).files).toEqual([])
+    await expect(reviews.restore('run_missing', dir)).rejects.toBeInstanceOf(ReviewError)
   })
 
   test('refuses a review when a file changed after it was generated', async () => {

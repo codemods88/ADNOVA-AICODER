@@ -820,6 +820,27 @@ export function createRoutes(app: App): Router {
     }
   }))
 
+  router.post('/api/runs/:id/restore', mutating(async (ctx) => {
+    const row = app.db.get<{ project_id: string; status: string; finished_at: number | null }>(
+      'SELECT project_id, status, finished_at FROM agent_runs WHERE id = ?',
+      ctx.params.id,
+    )
+    if (!row) throw new HttpError(404, 'Run not found')
+    const project = loadProject(app, ctx.user, row.project_id)
+    const live = app.orchestrator.getRun(ctx.params.id)?.status
+    if (['planning', 'running', 'paused'].includes(live ?? row.status)) {
+      throw new HttpError(409, 'Stop the run before restoring its checkpoint')
+    }
+    try {
+      const result = await app.reviews.restore(ctx.params.id, app.workspaces.rootFor(project.id).root)
+      app.audit(ctx.user.id, 'run.restored', ctx.params.id, result, ctx.ip)
+      return json(result)
+    } catch (err) {
+      if (err instanceof ReviewError) throw new HttpError(err.status, err.message)
+      throw err
+    }
+  }))
+
   // ---------- models & providers ----------
   router.get('/api/models', auth(async (ctx) => {
     const gateway = app.getGateway()

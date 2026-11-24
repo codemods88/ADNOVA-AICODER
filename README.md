@@ -26,7 +26,7 @@ subscription or API spend**.
 | Accounts, sessions, API tokens, roles, admin user management, audit log, rate limiting, CSRF | Working |
 | Artifacts: agent-written documents and tables with a viewer, download and delete | Working |
 | Automatic verification: the project's typecheck, test and build checks run after edits, with a Verified/Unverified badge on the run | Working |
-| Change review: a run's cumulative diff, split into hunks, can be kept or reverted per hunk | Working — checkpoint snapshots text files when the run starts; edits land during the run so verification checks real files, and rejected hunks are restored afterwards |
+| Change review and restore: a run's cumulative diff can be kept or reverted per hunk, or the whole run undone from its checkpoint | Working — the checkpoint snapshots text files when the run starts; edits land during the run so verification checks real files, rejected hunks are restored afterwards, and Restore puts every file back to the checkpoint |
 | Project secrets: encrypted per-project values injected into agent commands, the terminal and the preview, redacted from logs and tool output | Working |
 | Schema migrations: forward-only, versioned with `PRAGMA user_version` | Working |
 | Plan limits: per-plan daily token quota and model allow-list enforced when a run starts | Working |
