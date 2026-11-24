@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join, normalize } from 'node:path'
 import {
   AgentOrchestrator,
@@ -27,6 +27,7 @@ import {
   forwardPreviewMessage,
 } from './preview'
 import { TerminalManager } from './terminal'
+import { capturePage } from './browser'
 import { deleteUserAccount } from './admin'
 import { UsageLedger } from './usage'
 import { createRoutes } from './routes'
@@ -394,6 +395,37 @@ async function main() {
       },
       githubToken: userId ? integrations.githubToken(userId) : undefined,
       githubApiBase: config.githubApiBase,
+      capturePreview: async ({ path, fullPage }) => {
+        let state = previews.get(projectId)
+        if (!state || state.status !== 'running') state = await previews.start(projectId)
+        if (state.status !== 'running') {
+          throw new Error(
+            `The preview is not running (${state.status}). ${state.error ?? 'Start the dev server, then retry.'}`.slice(
+              0,
+              600,
+            ),
+          )
+        }
+        const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}`
+        const capture = await capturePage(target, { fullPage })
+        const dir = join(config.dataDir, 'screenshots', projectId)
+        await mkdir(dir, { recursive: true, mode: 0o700 })
+        const file = join(dir, `preview-${new Date().toISOString().replace(/[:.]/g, '-')}.png`)
+        await writeFile(file, capture.png)
+        return {
+          url: capture.metrics.url || target,
+          title: capture.metrics.title,
+          viewport: capture.metrics.viewport,
+          document: capture.metrics.document,
+          overflow: capture.metrics.overflow,
+          brokenImages: capture.metrics.brokenImages,
+          text: capture.metrics.text,
+          console: capture.console,
+          failedRequests: capture.failedRequests,
+          screenshotPath: file,
+          bytes: capture.png.length,
+        }
+      },
     }),
   })
   app.orchestrator = orchestrator

@@ -4,6 +4,7 @@ import type { CommandRunner } from '../runner'
 import type { ArtifactDraft, SavedArtifact, TokenUsage } from '../types'
 import { EMPTY_USAGE, addUsage } from '../pricing'
 import { AgentRun } from './runtime'
+import type { PreviewCaptureHook } from '../tools'
 import { EventBus, ROLES, roleDescriptor } from './roles'
 import type { AgentRole } from './roles'
 
@@ -35,6 +36,7 @@ export interface RunToolContext {
   saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
   githubToken?: string
   githubApiBase?: string
+  capturePreview?: PreviewCaptureHook
 }
 
 export interface OrchestratorOptions {

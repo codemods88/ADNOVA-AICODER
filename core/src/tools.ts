@@ -1,7 +1,7 @@
 import { existsSync, statSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, relative } from 'node:path'
-import type { ArtifactDraft, SavedArtifact, ToolCall, ToolDefinition } from './types'
+import type { ArtifactDraft, PreviewSnapshot, SavedArtifact, ToolCall, ToolDefinition } from './types'
 import { PathViolationError, classifyCommand, findSecrets, resolveInside } from './safety'
 import { PatchError, applyHunks, fileDiff, parseUnifiedDiff } from './patch'
 import type { CommandRunner } from './runner'
@@ -14,6 +14,9 @@ export interface ToolRequest {
   args: Record<string, unknown>
   reason: string
 }
+
+/** Renders the project preview; provided by the server, absent in bare runs. */
+export type PreviewCaptureHook = (input: { path: string; fullPage: boolean }) => Promise<PreviewSnapshot>
 
 export interface ToolHost {
   workspace: string
@@ -30,6 +33,8 @@ export interface ToolHost {
   /** GitHub token connected by the run's user, when there is one. */
   githubToken?: string
   githubApiBase?: string
+  /** Screenshot and console capture of the running preview. */
+  capturePreview?: PreviewCaptureHook
 }
 
 export interface ToolOutcome {
@@ -169,6 +174,19 @@ const TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'preview',
+    description:
+      'Render the project preview in a headless browser and report what it sees: console errors, uncaught exceptions, failed requests, elements overflowing the viewport, broken images, visible text, and a saved screenshot. Starts the preview when it is not running. Use it after UI changes, then fix what it reports.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Preview path, e.g. "/" or "/pricing"', default: '/' },
+        fullPage: { type: 'string', description: '"true" captures the full page height', default: 'false' },
+      },
+      required: [],
+    },
+  },
+  {
     name: 'create_artifact',
     description:
       'Save a deliverable the user can read in the Artifacts panel: a Markdown document or a table (CSV rows). Use it for plans, summaries, reports and data the user asked to keep outside the code files.',
@@ -285,6 +303,25 @@ export class ToolRegistry {
           ok: result.exitCode === 0,
           output: `exit=${result.exitCode}${result.timedOut ? ' (timed out)' : ''}\n${body || '(no output)'}`,
         }
+      }
+
+      if (name === 'preview') {
+        if (!host.capturePreview) {
+          return {
+            ok: false,
+            blocked: true,
+            output: 'The preview tool needs the AD NOVA server; this run has no preview to render.',
+          }
+        }
+        const target = stringArg(args, 'path').trim() || '/'
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target) || target.startsWith('//')) {
+          return { ok: false, output: 'path must be relative to the preview, e.g. "/" or "/pricing".' }
+        }
+        const snapshot = await host.capturePreview({
+          path: target,
+          fullPage: stringArg(args, 'fullPage') === 'true',
+        })
+        return { ok: true, output: formatPreviewSnapshot(snapshot) }
       }
 
       const path = stringArg(args, 'path')
@@ -671,6 +708,45 @@ async function githubResult(
     return { ok: false, output: `GitHub HTTP ${response.status}. ${hint} ${detail}`.trim() }
   }
   return { ok: true, output: format(await response.json()) }
+}
+
+/** Turns a capture into the compact text a model can act on. */
+export function formatPreviewSnapshot(snapshot: PreviewSnapshot): string {
+  const errors = snapshot.console.filter((entry) => entry.level === 'error')
+  const warnings = snapshot.console.filter((entry) => entry.level === 'warning')
+  const lines: string[] = []
+  lines.push(`Preview ${snapshot.title ? `"${snapshot.title}"` : '(untitled page)'} at ${snapshot.url}`)
+  const { width, height } = snapshot.viewport
+  const document = snapshot.document
+  lines.push(
+    `Viewport ${width}x${height}; document ${document.width}x${document.height}` +
+      (document.width > width ? ` (horizontal overflow of ${document.width - width}px)` : ''),
+  )
+  lines.push(`Console: ${errors.length} error(s), ${warnings.length} warning(s)`)
+  for (const entry of [...errors, ...warnings].slice(0, 25)) {
+    lines.push(`[${entry.level}] ${entry.text}`)
+  }
+  if (snapshot.failedRequests.length) {
+    lines.push(`Failed requests (${snapshot.failedRequests.length}):`)
+    for (const request of snapshot.failedRequests.slice(0, 10)) {
+      const status = request.status ? `HTTP ${request.status} ` : ''
+      const detail = request.error ? ` (${request.error})` : ''
+      lines.push(`- ${status}${request.url || '(unknown url)'}${detail}`)
+    }
+  }
+  if (snapshot.overflow.length) {
+    lines.push(`Elements outside the viewport (${snapshot.overflow.length}):`)
+    for (const note of snapshot.overflow.slice(0, 8)) lines.push(`- ${note}`)
+  }
+  if (snapshot.brokenImages.length) {
+    lines.push(`Broken images (${snapshot.brokenImages.length}): ${snapshot.brokenImages.join(', ')}`)
+  }
+  if (snapshot.screenshotPath) {
+    const size = snapshot.bytes ? ` (${Math.round(snapshot.bytes / 1024)} KB)` : ''
+    lines.push(`Screenshot saved: ${snapshot.screenshotPath}${size}`)
+  }
+  lines.push(`Visible text: ${snapshot.text || '(the page rendered no text)'}`)
+  return lines.join('\n').slice(0, 12_000)
 }
 
 function shellQuote(value: string): string {

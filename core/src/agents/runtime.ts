@@ -9,7 +9,7 @@ import type {
 import type { ModelGateway } from '../gateway'
 import type { CommandRunner } from '../runner'
 import { ToolRegistry, toolDefinitions } from '../tools'
-import type { ToolRequest } from '../tools'
+import type { PreviewCaptureHook, ToolRequest } from '../tools'
 import { EventBus, roleDescriptor } from './roles'
 import type { AgentEvent, AgentRole } from './roles'
 import { EMPTY_USAGE, addUsage } from '../pricing'
@@ -50,6 +50,8 @@ export interface AgentRunOptions {
   saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
   githubToken?: string
   githubApiBase?: string
+  /** Preview screenshot and console capture (server wiring). */
+  capturePreview?: PreviewCaptureHook
 }
 
 export interface RunResult {
@@ -280,6 +282,7 @@ export class AgentRun {
             saveArtifact: this.options.saveArtifact,
             githubToken: this.options.githubToken,
             githubApiBase: this.options.githubApiBase,
+            capturePreview: this.options.capturePreview,
           })
           const durationMs = Date.now() - started
           if (outcome.ok && ['write_file', 'replace_in_file', 'apply_patch', 'delete_file'].includes(call.function.name)) {

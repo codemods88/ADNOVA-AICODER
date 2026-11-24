@@ -237,6 +237,63 @@ describe('git tool', () => {
   })
 })
 
+describe('preview capture tool', () => {
+  test('reports the console errors and layout problems it found', async () => {
+    const seen: Array<{ path: string; fullPage: boolean }> = []
+    const result = await registry.execute(
+      call('preview', { path: '/pricing', fullPage: 'true' }),
+      host({
+        capturePreview: async (input) => {
+          seen.push(input)
+          return {
+            url: 'http://127.0.0.1:9/pricing',
+            title: 'Pricing',
+            viewport: { width: 1280, height: 800 },
+            document: { width: 1400, height: 1200 },
+            screenshotPath: '/tmp/shot.png',
+            bytes: 2048,
+            console: [
+              { level: 'error', text: 'Uncaught TypeError: cannot read properties of undefined' },
+              { level: 'warning', text: 'Deprecated API used' },
+            ],
+            failedRequests: [{ url: '/api/plans', status: 500 }],
+            overflow: ['div.plans spans x=0..1400 of 1280px'],
+            brokenImages: ['/logo.png'],
+            text: 'Plans from £5',
+          }
+        },
+      }),
+    )
+
+    expect(seen).toEqual([{ path: '/pricing', fullPage: true }])
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('Console: 1 error(s), 1 warning(s)')
+    expect(result.output).toContain('[error] Uncaught TypeError: cannot read properties of undefined')
+    expect(result.output).toContain('horizontal overflow of 120px')
+    expect(result.output).toContain('HTTP 500 /api/plans')
+    expect(result.output).toContain('div.plans spans x=0..1400 of 1280px')
+    expect(result.output).toContain('Broken images (1): /logo.png')
+    expect(result.output).toContain('Screenshot saved: /tmp/shot.png (2 KB)')
+    expect(result.output).toContain('Visible text: Plans from £5')
+  })
+
+  test('refuses capture when the host has no preview', async () => {
+    const result = await registry.execute(call('preview', {}), host())
+    expect(result.ok).toBe(false)
+    expect(result.blocked).toBe(true)
+  })
+
+  test('rejects absolute URLs instead of rendering them', async () => {
+    const result = await registry.execute(call('preview', { path: 'http://evil.test/' }), host({
+      capturePreview: async () => {
+        throw new Error('should not be called')
+      },
+    }))
+    expect(result.ok).toBe(false)
+    expect(result.output).toContain('path must be relative')
+  })
+})
+
 describe('patch edits', () => {
   test('applies a multi-file unified diff and returns it for review', async () => {
     await writeFile(join(root, 'src', 'index.ts'), 'export const value = 1\n')

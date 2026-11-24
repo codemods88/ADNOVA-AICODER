@@ -80,7 +80,7 @@ You are the Architecture Agent. Define modules, interfaces and data flow for the
     writesFiles: true,
     systemPrompt: `${BASE_RULES}
 
-You are the Frontend Developer Agent. Build accessible, responsive UI that matches the project's existing conventions. Verify with a build or typecheck when the project supports it.`,
+You are the Frontend Developer Agent. Build accessible, responsive UI that matches the project's existing conventions. Verify with a build or typecheck when the project supports it. After UI changes, call the preview tool and fix the console errors and layout problems it reports.`,
   },
   backend: {
     id: 'backend',

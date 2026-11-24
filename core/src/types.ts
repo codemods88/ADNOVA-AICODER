@@ -104,6 +104,22 @@ export interface SavedArtifact {
   title: string
 }
 
+/** What the agent learns about the rendered preview. */
+export interface PreviewSnapshot {
+  url: string
+  title: string
+  viewport: { width: number; height: number }
+  document: { width: number; height: number }
+  screenshotPath?: string
+  bytes?: number
+  console: Array<{ level: 'error' | 'warning' | 'info' | 'debug'; text: string }>
+  failedRequests: Array<{ url: string; status?: number; error?: string }>
+  /** Elements reaching outside the viewport. */
+  overflow: string[]
+  brokenImages: string[]
+  text: string
+}
+
 export interface ProviderHealth {
   providerId: string
   ok: boolean
