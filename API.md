@@ -179,6 +179,10 @@ An optional daily burst limit (`dailyLimitUsd`) stacks on top of the monthly cap
 00:00 UTC and blocks the run whichever window is exhausted first, naming it in the message (the
 daily one when both are). Setting a monthly override leaves the daily limit in place.
 
+Every model call goes through the gateway, which resolves the caller's current allowance from
+`userId` before contacting a provider — planning, sub-agents and any future tool share the same
+check. A refused call is written to `budget_blocks` (`user_id`, window, model, limit, spend, time).
+
 Admission is an atomic check-and-reserve per user: a run holds up to $0.50 of the unreserved
 remaining allowance in `budget_reservations` until it finishes, so parallel runs cannot each spend
 the same money. A refused run's message notes any allowance held by running agents. Reservations

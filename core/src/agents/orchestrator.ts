@@ -131,7 +131,7 @@ export class AgentOrchestrator {
     return this.agentsFor(runId).some((agent) => agent.resolveQuestion(callId, answer))
   }
 
-  async plan(task: string, options: { model?: string; context?: string; signal?: AbortSignal } = {}): Promise<{
+  async plan(task: string, options: { model?: string; context?: string; signal?: AbortSignal; userId?: string } = {}): Promise<{
     summary: string
     subtasks: Subtask[]
   }> {
@@ -157,6 +157,7 @@ export class AgentOrchestrator {
         maxTokens: 1200,
         temperature: 0.1,
         signal: options.signal,
+        ...(options.userId ? { userId: options.userId } : {}),
       })
       const parsed = parsePlan(result.text)
       if (parsed && parsed.subtasks.length) {
@@ -218,6 +219,7 @@ export class AgentOrchestrator {
         model: options.model,
         context: options.context,
         signal,
+        userId: options.userId,
       })
       run.subtasks = plan.subtasks
       run.status = 'running'
@@ -260,6 +262,7 @@ export class AgentOrchestrator {
           signal,
           autoApprove: this.options.autoApprove,
           taskId: subtask.id,
+          userId: options.userId,
           runId: `${run.id}:${subtask.id}`,
           eventRunId: run.id,
           emitRunFinished: false,

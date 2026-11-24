@@ -75,7 +75,16 @@ const server = Bun.serve({
 
 const baseUrl = `http://127.0.0.1:${server.port}`
 
-function makeGateway(options: { inputPrice?: number; contextWindow?: number; modelName?: string; apiKey?: string } = {}) {
+function makeGateway(
+  options: {
+    inputPrice?: number
+    contextWindow?: number
+    modelName?: string
+    apiKey?: string
+    budgetFor?: (userId: string) => { limitUsd: number; spentUsd: number; dailyLimitUsd?: number; dailySpentUsd?: number } | undefined
+    onBlocked?: (record: { userId?: string; window: 'daily' | 'monthly'; modelId: string; limitUsd: number; spentUsd: number }) => void
+  } = {},
+) {
   const config: ProviderConfig = {
     id: 'fake',
     kind: 'openai',
@@ -104,6 +113,8 @@ function makeGateway(options: { inputPrice?: number; contextWindow?: number; mod
     spendLimitUsd: 0,
     retryDelayMs: 1,
     sleep: async () => undefined,
+    budgetFor: options.budgetFor,
+    onBlocked: options.onBlocked,
   })
   return gateway
 }
@@ -331,6 +342,31 @@ describe('Ollama adapter', () => {
     const health = await provider.health()
     expect(health.ok).toBe(false)
     expect(health.detail).toContain('127.0.0.1:9')
+  })
+})
+
+describe('gateway budget resolution', () => {
+  test('checks a planning-style call that only carries a user id', async () => {
+    const blocks: Array<{ userId?: string; window: 'daily' | 'monthly'; modelId: string }> = []
+    const gateway = makeGateway({
+      inputPrice: 0.5,
+      budgetFor: () => ({ limitUsd: 2, spentUsd: 3 }),
+      onBlocked: (record) => blocks.push(record),
+    })
+    let error: unknown
+    try {
+      await gateway.complete({
+        userId: 'u1',
+        messages: [{ role: 'user', content: 'plan this task' }],
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error).toBeInstanceOf(GatewayError)
+    expect((error as GatewayError).code).toBe('spend_limit')
+    expect((error as Error).message).toContain('monthly allotment')
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]).toMatchObject({ userId: 'u1', window: 'monthly', modelId: 'fake:fake-model' })
   })
 })
 

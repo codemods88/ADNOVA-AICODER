@@ -75,11 +75,26 @@ async function main() {
   // ---- providers ----
   const subscribers = new Map<string, Set<SseSink>>()
 
+  const budgetSnapshotFor = (userId: string) => {
+    const budget = usage.budgetFor(userId)
+    if (budget.limitUsd <= 0 && budget.dailyLimitUsd <= 0) return undefined
+    return {
+      limitUsd: budget.limitUsd,
+      spentUsd: budget.spentUsd,
+      ...(budget.dailyLimitUsd > 0
+        ? { dailyLimitUsd: budget.dailyLimitUsd, dailySpentUsd: budget.spentTodayUsd }
+        : {}),
+    }
+  }
+
   let gateway: ModelGateway = new ModelGateway({
     models: [],
     providers: [],
     spendLimitUsd: config.spendLimitUsd,
     spentUsd: () => usage.spentUsd,
+    // Every paid call, including planning and future tools, resolves its budget here.
+    budgetFor: budgetSnapshotFor,
+    onBlocked: (block) => usage.recordBlock(block),
   })
   let providerCache: Array<{ config: ProviderConfig; models: ModelInfo[] }> = []
 
@@ -398,19 +413,9 @@ async function main() {
     }),
     bus,
     runTools: ({ projectId, userId }) => ({
-      // Checked by the gateway before every model call in the run.
-      budget: (() => {
-        if (!userId) return undefined
-        const budget = usage.budgetFor(userId)
-        if (budget.limitUsd <= 0 && budget.dailyLimitUsd <= 0) return undefined
-        return {
-          limitUsd: budget.limitUsd,
-          spentUsd: budget.spentUsd,
-          ...(budget.dailyLimitUsd > 0
-            ? { dailyLimitUsd: budget.dailyLimitUsd, dailySpentUsd: budget.spentTodayUsd }
-            : {}),
-        }
-      })(),
+      // Baseline for the run's own mid-run spend check; the gateway resolves
+      // the live allowance from userId before every call.
+      budget: userId ? budgetSnapshotFor(userId) : undefined,
       saveArtifact: async (draft) => {
         const valid = validateArtifact(draft)
         if (!valid.ok) throw new Error(valid.error)

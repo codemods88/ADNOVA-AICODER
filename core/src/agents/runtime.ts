@@ -54,6 +54,8 @@ export interface AgentRunOptions {
   capturePreview?: PreviewCaptureHook
   /** Masks project secret values in tool output before it reaches the model. */
   redact?: (text: string) => string
+  /** Whose budget the gateway resolves before every model call in this run. */
+  userId?: string
   /** Monthly and daily USD allowances checked before every model call in this run. */
   budget?: {
     limitUsd: number
@@ -294,6 +296,7 @@ export class AgentRun {
           tools,
           temperature: 0.2,
           signal,
+          ...(this.options.userId ? { userId: this.options.userId } : {}),
           ...(this.options.budget ? { budget: this.options.budget } : {}),
         })) {
           if (chunk.delta) {

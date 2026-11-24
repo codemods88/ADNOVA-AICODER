@@ -284,6 +284,28 @@ export class UsageLedger {
     this.db.run('DELETE FROM budget_reservations WHERE run_id = ?', runId)
   }
 
+  /** Audit trail for model calls refused by a budget. */
+  recordBlock(
+    record: {
+      userId?: string
+      window: 'daily' | 'monthly'
+      modelId: string
+      limitUsd: number
+      spentUsd: number
+    },
+    at = Date.now(),
+  ): void {
+    this.db.run(
+      'INSERT INTO budget_blocks (user_id, window_kind, model_id, limit_usd, spent_usd, at) VALUES (?, ?, ?, ?, ?, ?)',
+      record.userId ?? null,
+      record.window,
+      record.modelId,
+      record.limitUsd,
+      record.spentUsd,
+      at,
+    )
+  }
+
   /**
    * The user's monthly USD allotment: a per-user override wins over the plan's
    * default. `period_start` is an admin reset anchor inside the current month.

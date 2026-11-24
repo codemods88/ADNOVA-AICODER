@@ -19,6 +19,13 @@ export interface UsageRecord {
   at: number
 }
 
+export interface BudgetSnapshot {
+  limitUsd: number
+  spentUsd: number
+  dailyLimitUsd?: number
+  dailySpentUsd?: number
+}
+
 export interface GatewayOptions {
   models: ModelInfo[]
   providers: Provider[]
@@ -28,6 +35,16 @@ export interface GatewayOptions {
   spendLimitUsd?: number
   spentUsd?: () => number
   onUsage?: (record: UsageRecord) => void | Promise<void>
+  /** Resolves the current allowance for a user before every model call. */
+  budgetFor?: (userId: string) => BudgetSnapshot | undefined
+  /** Called when a budget refuses a model call, so the deployment can record it. */
+  onBlocked?: (record: {
+    userId?: string
+    window: 'daily' | 'monthly'
+    modelId: string
+    limitUsd: number
+    spentUsd: number
+  }) => void
   maxRetries?: number
   retryDelayMs?: number
   /** Optional override of sleep, used by tests. */
@@ -111,30 +128,37 @@ export class ModelGateway {
       temperature?: number
       maxTokens?: number
       signal?: AbortSignal
-      /** Per-user monthly and daily allowances checked before every model call. */
-      budget?: {
-        limitUsd: number
-        spentUsd: number
-        dailyLimitUsd?: number
-        dailySpentUsd?: number
-      }
+      /** Enables the per-user budget check; the gateway resolves it per call. */
+      userId?: string
+      /** Explicit allowance; ignored when `userId` resolves one. */
+      budget?: BudgetSnapshot
     },
   ): AsyncGenerator<ChatChunk & { modelId?: string; costUsd?: number }> {
+    const budget = request.userId
+      ? (this.options.budgetFor?.(request.userId) ?? request.budget)
+      : request.budget
     const candidates = this.chain(request.model)
     let lastError: unknown
 
     for (const model of candidates) {
       const provider = this.providerFor(model)
-      if (request.budget?.dailyLimitUsd) {
+      if (budget?.dailyLimitUsd) {
         try {
           assertWithinSpendLimit({
-            spentUsd: request.budget.dailySpentUsd ?? 0,
-            limitUsd: request.budget.dailyLimitUsd,
+            spentUsd: budget.dailySpentUsd ?? 0,
+            limitUsd: budget.dailyLimitUsd,
             model,
             providerKeyPresent: provider.hasKey,
           })
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
+          this.options.onBlocked?.({
+            userId: request.userId,
+            window: 'daily',
+            modelId: model.id,
+            limitUsd: budget.dailyLimitUsd,
+            spentUsd: budget.dailySpentUsd ?? 0,
+          })
           throw new GatewayError(
             `${message} This is the daily burst limit for this account; it resets at midnight UTC.`,
             'spend_limit',
@@ -143,15 +167,24 @@ export class ModelGateway {
       }
       try {
         assertWithinSpendLimit({
-          spentUsd: request.budget?.spentUsd ?? this.options.spentUsd?.() ?? 0,
-          limitUsd: request.budget?.limitUsd ?? this.options.spendLimitUsd ?? 0,
+          spentUsd: budget?.spentUsd ?? this.options.spentUsd?.() ?? 0,
+          limitUsd: budget?.limitUsd ?? this.options.spendLimitUsd ?? 0,
           model,
           providerKeyPresent: provider.hasKey,
         })
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
+        if (budget) {
+          this.options.onBlocked?.({
+            userId: request.userId,
+            window: 'monthly',
+            modelId: model.id,
+            limitUsd: budget.limitUsd,
+            spentUsd: budget.spentUsd,
+          })
+        }
         throw new GatewayError(
-          request.budget
+          budget
             ? `${message} This is the monthly allotment for this account; it resets at the start of next month (UTC).`
             : message,
           'spend_limit',
@@ -256,12 +289,8 @@ export class ModelGateway {
     temperature?: number
     maxTokens?: number
     signal?: AbortSignal
-    budget?: {
-      limitUsd: number
-      spentUsd: number
-      dailyLimitUsd?: number
-      dailySpentUsd?: number
-    }
+    userId?: string
+    budget?: BudgetSnapshot
   }): Promise<StreamResult> {
     let text = ''
     let toolCalls: ToolCall[] = []

@@ -115,6 +115,23 @@ CREATE TABLE IF NOT EXISTS budget_reservations (
 CREATE INDEX IF NOT EXISTS idx_budget_reservations_created ON budget_reservations(created_at);
 `),
   },
+  {
+    version: 6,
+    name: 'budget block events',
+    up: (db) =>
+      db.exec(`
+CREATE TABLE IF NOT EXISTS budget_blocks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT,
+  window_kind TEXT NOT NULL,
+  model_id TEXT,
+  limit_usd REAL NOT NULL,
+  spent_usd REAL NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_budget_blocks_at ON budget_blocks(at);
+`),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version
