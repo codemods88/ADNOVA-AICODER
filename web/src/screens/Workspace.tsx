@@ -307,7 +307,7 @@ export function WorkspaceScreen({
   const outputText = useMemo(() => output.join('\n\n----\n\n'), [output])
 
   return (
-    <div className="workspace">
+    <div className={`workspace ${chatOpen ? 'chat-open' : ''}`}>
       <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`} aria-label="Project explorer">
         <Explorer
           projectId={project.id}
