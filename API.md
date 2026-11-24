@@ -120,6 +120,28 @@ The server persists every event in `agent_events`, so a reload can reconstruct t
 | POST | `/api/providers` | Admin: upsert `{ id, kind, label, baseUrl, apiKey?, models? }` |
 | DELETE | `/api/providers/:id` | Admin |
 
+## Artifacts
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/projects/:id/artifacts` | Metadata list (title, kind, size, author) |
+| POST | `/api/projects/:id/artifacts` | `{ title, kind?: "doc"\|"table", content }` → 201 |
+| GET | `/api/artifacts/:id` | Full content |
+| DELETE | `/api/artifacts/:id` | Owner or admin |
+
+Agents create artifacts with the `create_artifact` tool; documents are Markdown and tables are CSV.
+
+## Integrations
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/integrations` | Connected apps for the current user (never includes tokens) |
+| POST | `/api/integrations/github` | `{ token }`; verified against GitHub, stored encrypted |
+| DELETE | `/api/integrations/:id` | Disconnect |
+
+A connected GitHub token enables the agent's `github` tool (`list_issues`, `create_issue`,
+`list_pull_requests`) for that user only. Set `ADNOVA_GITHUB_API_BASE` to point at GitHub Enterprise.
+
 ## Usage
 
 `GET /api/usage` → `{ summary: { promptTokens, completionTokens, totalTokens, costUsd, runs, byModel, byDay, dailyTokenLimit, tokensToday }, spendLimitUsd, spentUsd }`.

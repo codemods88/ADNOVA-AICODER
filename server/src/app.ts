@@ -43,6 +43,19 @@ export interface App {
   removeProvider(id: string): Promise<void>
   /** Removes a user, their workspaces and their project data (admin only). */
   deleteUser(id: string): Promise<{ projects: number }>
+  /** Per-user connected apps (tokens stay encrypted at rest). */
+  integrations: {
+    list(userId: string): Array<{
+      id: string
+      kind: string
+      label: string
+      account: string | null
+      created_at: number
+    }>
+    connectGithub(userId: string, token: string): Promise<{ id: string; account: string }>
+    disconnect(userId: string, id: string): void
+    githubToken(userId: string): string | undefined
+  }
   subscribe(runId: string, sink: SseSink): () => void
   publish(event: AgentEvent): void
   activity(projectId: string, userId: string | null, action: string, detail: string): void

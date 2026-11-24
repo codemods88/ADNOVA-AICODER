@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ModelGateway } from '../gateway'
 import type { CommandRunner } from '../runner'
-import type { TokenUsage } from '../types'
+import type { ArtifactDraft, SavedArtifact, TokenUsage } from '../types'
 import { EMPTY_USAGE, addUsage } from '../pricing'
 import { AgentRun } from './runtime'
 import { EventBus, ROLES, roleDescriptor } from './roles'
@@ -31,6 +31,12 @@ export interface OrchestratorRun {
   finishedAt?: number
 }
 
+export interface RunToolContext {
+  saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
+  githubToken?: string
+  githubApiBase?: string
+}
+
 export interface OrchestratorOptions {
   gateway: ModelGateway
   /** A single runner, or a factory that confines commands to one project. */
@@ -38,6 +44,8 @@ export interface OrchestratorOptions {
   bus?: EventBus
   maxParallel?: number
   autoApprove?: boolean
+  /** Per-run artifact sink and integration credentials (server wiring). */
+  runTools?: (input: { projectId: string; userId?: string }) => RunToolContext
 }
 
 const PLAN_PROMPT = `Return JSON only: {"summary": string, "subtasks": [{"role": string, "title": string, "instructions": string, "parallel": boolean}]}
@@ -169,6 +177,7 @@ export class AgentOrchestrator {
     model?: string
     context?: string
     signal?: AbortSignal
+    userId?: string
   }): OrchestratorRun {
     const run: OrchestratorRun = {
       id: `arun_${randomUUID().slice(0, 12)}`,
@@ -189,9 +198,10 @@ export class AgentOrchestrator {
 
   private async execute(
     run: OrchestratorRun,
-    options: { task: string; model?: string; context?: string; signal?: AbortSignal },
+    options: { task: string; model?: string; context?: string; signal?: AbortSignal; userId?: string },
   ): Promise<void> {
     const signal = options.signal
+    const runTools = this.options.runTools?.({ projectId: run.projectId, userId: options.userId }) ?? {}
     try {
       const plan = await this.plan(options.task, {
         model: options.model,
@@ -244,6 +254,7 @@ export class AgentOrchestrator {
           context: [options.context, summaries.length ? `Progress so far:\n${summaries.join('\n')}` : '']
             .filter(Boolean)
             .join('\n\n'),
+          ...runTools,
         })
         this.agents.set(`${run.id}:${subtask.id}`, agent)
         const result = await agent.run()

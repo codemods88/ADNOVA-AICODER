@@ -15,6 +15,7 @@ import { ChatIcon, CloseIcon, EyeIcon, FilesIcon, MenuIcon, TerminalIcon, CodeIc
 import { Explorer } from '../panels/Explorer'
 import { ChatPanel, type ActivityView, type ApprovalView, type ChatMessageView, type TaskView } from '../panels/ChatPanel'
 import { PreviewPanel } from '../panels/PreviewPanel'
+import { ArtifactsPanel } from '../panels/ArtifactsPanel'
 
 interface OpenFile {
   path: string
@@ -24,7 +25,7 @@ interface OpenFile {
 }
 
 type CenterTab = 'editor' | 'preview'
-type BottomTab = 'terminal' | 'output' | 'problems'
+type BottomTab = 'terminal' | 'output' | 'problems' | 'artifacts'
 
 export function WorkspaceScreen({
   me,
@@ -428,6 +429,9 @@ export function WorkspaceScreen({
             <button className={bottomTab === 'problems' ? 'active' : ''} onClick={() => setBottomTab('problems')} role="tab" aria-selected={bottomTab === 'problems'}>
               Problems {problems.length ? <span className="badge badge-err">{problems.length}</span> : null}
             </button>
+            <button className={bottomTab === 'artifacts' ? 'active' : ''} onClick={() => setBottomTab('artifacts')} role="tab" aria-selected={bottomTab === 'artifacts'}>
+              Artifacts
+            </button>
             <span className="spacer" />
             <button
               className="btn btn-ghost btn-sm"
@@ -442,6 +446,7 @@ export function WorkspaceScreen({
             <div style={{ display: bottomTab === 'terminal' ? 'block' : 'none', height: '100%' }}>
               <TerminalView projectId={project.id} theme={theme} />
             </div>
+            {bottomTab === 'artifacts' && <ArtifactsPanel projectId={project.id} notify={notify} />}
             {bottomTab === 'output' && (
               <div className="log-view">
                 {outputText || <span className="dim">Agent command output appears here.</span>}

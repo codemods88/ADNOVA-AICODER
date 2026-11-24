@@ -31,6 +31,49 @@ function host(overrides: Partial<ToolHost> = {}): ToolHost {
   }
 }
 
+describe('artifacts and integrations', () => {
+  test('saves an artifact through the host sink', async () => {
+    const saved: Array<Record<string, unknown>> = []
+    const result = await registry.execute(
+      call('create_artifact', { title: 'Plan', kind: 'doc', content: '# Plan\n\nShip it.' }),
+      host({
+        saveArtifact: async (artifact) => {
+          saved.push(artifact as unknown as Record<string, unknown>)
+          return { id: 'art_1', title: artifact.title }
+        },
+      }),
+    )
+    expect(result.ok).toBe(true)
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({ title: 'Plan', kind: 'doc' })
+    expect(result.output).toContain('art_1')
+  })
+
+  test('refuses artifacts when no store is configured', async () => {
+    const result = await registry.execute(call('create_artifact', { title: 'x', content: 'y' }), host())
+    expect(result.ok).toBe(false)
+    expect(result.blocked).toBe(true)
+  })
+
+  test('refuses GitHub when no account is connected', async () => {
+    const result = await registry.execute(
+      call('github', { action: 'list_issues', repo: 'owner/name' }),
+      host(),
+    )
+    expect(result.ok).toBe(false)
+    expect(result.blocked).toBe(true)
+  })
+
+  test('rejects malformed GitHub repositories', async () => {
+    const result = await registry.execute(
+      call('github', { action: 'list_issues', repo: '../../etc' }),
+      host({ githubToken: 'ghp_test' }),
+    )
+    expect(result.ok).toBe(false)
+    expect(result.output).toContain('owner/name')
+  })
+})
+
 describe('filesystem tools', () => {
   test('lists files with a directory structure', async () => {
     const result = await registry.execute(call('list_files', { path: '.', depth: 2 }), host())

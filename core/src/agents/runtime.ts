@@ -1,4 +1,11 @@
-import type { ChatMessage, TokenUsage, ToolCall, ToolDefinition } from '../types'
+import type {
+  ArtifactDraft,
+  ChatMessage,
+  SavedArtifact,
+  TokenUsage,
+  ToolCall,
+  ToolDefinition,
+} from '../types'
 import type { ModelGateway } from '../gateway'
 import type { CommandRunner } from '../runner'
 import { ToolRegistry, toolDefinitions } from '../tools'
@@ -30,6 +37,10 @@ export interface AgentRunOptions {
   eventRunId?: string
   /** Sub-agent runs report completion through task_finished instead. */
   emitRunFinished?: boolean
+  /** Artifact sink and integration credentials provided by the host. */
+  saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
+  githubToken?: string
+  githubApiBase?: string
 }
 
 export interface RunResult {
@@ -208,6 +219,9 @@ export class AgentRun {
             requestApproval: this.requestApproval,
             signal,
             runIdForApproval: () => this.id,
+            saveArtifact: this.options.saveArtifact,
+            githubToken: this.options.githubToken,
+            githubApiBase: this.options.githubApiBase,
           })
           const durationMs = Date.now() - started
           const output = outcome.output.slice(0, 12_000)

@@ -183,6 +183,71 @@ async function main() {
     }
   }
 
+  const integrations: App['integrations'] = {
+    list(userId) {
+      return db.all(
+        'SELECT id, kind, label, account, created_at FROM integrations WHERE user_id = ? ORDER BY created_at DESC',
+        userId,
+      )
+    },
+    async connectGithub(userId, token) {
+      const response = await fetch(`${config.githubApiBase}/user`, {
+        headers: {
+          accept: 'application/vnd.github+json',
+          authorization: `Bearer ${token}`,
+          'user-agent': 'adnova',
+        },
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (!response.ok) {
+        throw new Error(
+          response.status === 401
+            ? 'GitHub rejected that token.'
+            : `GitHub returned HTTP ${response.status} while checking the token.`,
+        )
+      }
+      const account = (await response.json()) as { login?: unknown }
+      const login = String(account.login ?? '').slice(0, 80)
+      if (!login) throw new Error('GitHub did not return an account for that token.')
+      const existing = db.get<{ id: string }>(
+        'SELECT id FROM integrations WHERE user_id = ? AND kind = ?',
+        userId,
+        'github',
+      )
+      const id = existing?.id ?? `int_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+      const now = Date.now()
+      db.run(
+        `INSERT INTO integrations (id, user_id, kind, label, account, token_enc, created_at, updated_at)
+         VALUES (?, ?, 'github', 'GitHub', ?, ?, ?, ?)
+         ON CONFLICT(user_id, kind) DO UPDATE SET account = excluded.account,
+           token_enc = excluded.token_enc, updated_at = excluded.updated_at`,
+        id,
+        userId,
+        login,
+        secretBox.encrypt(token),
+        now,
+        now,
+      )
+      return { id, account: login }
+    },
+    disconnect(userId, id) {
+      db.run('DELETE FROM integrations WHERE id = ? AND user_id = ?', id, userId)
+    },
+    githubToken(userId) {
+      const row = db.get<{ token_enc: string }>(
+        'SELECT token_enc FROM integrations WHERE user_id = ? AND kind = ?',
+        userId,
+        'github',
+      )
+      if (!row) return undefined
+      try {
+        return secretBox.decrypt(row.token_enc)
+      } catch {
+        return undefined
+      }
+    },
+  }
+
   const publish = (event: AgentEvent) => {
     const sinks = subscribers.get(event.runId)
     if (sinks) for (const sink of sinks) sink(event)
@@ -197,6 +262,7 @@ async function main() {
     previews,
     terminals,
     usage,
+    integrations,
     orchestrator: undefined as unknown as AgentOrchestrator,
     getGateway: () => gateway,
     async reloadProviders() {
@@ -321,6 +387,27 @@ async function main() {
       run: (command, options) => workspaces.runCommand(projectId, command, options),
     }),
     bus,
+    runTools: ({ projectId, userId }) => ({
+      saveArtifact: async (draft) => {
+        const id = `art_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+        const now = Date.now()
+        db.run(
+          `INSERT INTO artifacts (id, project_id, user_id, title, kind, content, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          id,
+          projectId,
+          userId ?? null,
+          draft.title,
+          draft.kind,
+          draft.content,
+          now,
+          now,
+        )
+        return { id, title: draft.title }
+      },
+      githubToken: userId ? integrations.githubToken(userId) : undefined,
+      githubApiBase: config.githubApiBase,
+    }),
   })
   app.orchestrator = orchestrator
 

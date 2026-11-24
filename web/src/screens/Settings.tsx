@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ApiError, api, formatMoney, formatTokens, type MeResponse } from '../api'
+import { ApiError, api, formatMoney, formatTokens, type Integration, type MeResponse } from '../api'
 import type { Theme } from '../App'
 import { MoonIcon, RefreshIcon, SunIcon } from '../components/Icons'
 
@@ -47,18 +47,22 @@ export function SettingsScreen({
   const [usage, setUsage] = useState<UsageSummary | null>(null)
   const [health, setHealth] = useState<Record<string, string>>({})
   const [providerForm, setProviderForm] = useState({ id: 'ollama-remote', kind: 'ollama', label: 'Ollama (remote)', baseUrl: 'http://192.168.1.50:11434', apiKey: '', models: 'qwen2.5-coder:7b' })
+  const [integrations, setIntegrations] = useState<Integration[]>([])
+  const [githubToken, setGithubToken] = useState('')
   const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
     try {
-      const [tokenData, providerData, usageData] = await Promise.all([
+      const [tokenData, providerData, usageData, integrationData] = await Promise.all([
         api<{ tokens: typeof tokens }>('/api/auth/tokens'),
         api<{ providers: ProviderView[] }>('/api/providers'),
         api<{ summary: UsageSummary }>('/api/usage'),
+        api<{ integrations: Integration[] }>('/api/integrations'),
       ])
       setTokens(tokenData.tokens)
       setProviders(providerData.providers)
       setUsage(usageData.summary)
+      setIntegrations(integrationData.integrations)
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not load settings', 'err')
     }
@@ -88,6 +92,32 @@ export function SettingsScreen({
       notify('Password changed. Sign in again on your other devices.')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not change the password', 'err')
+    }
+  }
+
+  const connectGithub = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      await api('/api/integrations/github', { method: 'POST', body: { token: githubToken } })
+      setGithubToken('')
+      await load()
+      notify('GitHub connected')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not connect GitHub', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const disconnect = async (integration: Integration) => {
+    if (!window.confirm(`Disconnect ${integration.label} (${integration.account ?? 'unknown'})?`)) return
+    try {
+      await api(`/api/integrations/${integration.id}`, { method: 'DELETE' })
+      await load()
+      notify('Integration disconnected')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not disconnect the integration', 'err')
     }
   }
 
@@ -279,6 +309,58 @@ export function SettingsScreen({
           </div>
         </section>
       </div>
+
+      <h2 className="section-title">Integrations</h2>
+      <section className="card panel-pad">
+        <p className="dim" style={{ marginTop: 0, fontSize: 13 }}>
+          Connected apps let the agent read and act on your behalf. Tokens are encrypted at rest and
+          are only used for the account that connected them.
+        </p>
+        <table className="table">
+          <thead>
+            <tr><th>App</th><th>Account</th><th>Connected</th><th /></tr>
+          </thead>
+          <tbody>
+            {integrations.map((integration) => (
+              <tr key={integration.id}>
+                <td>{integration.label}</td>
+                <td className="mono">{integration.account ?? '—'}</td>
+                <td>{new Date(integration.created_at).toLocaleDateString()}</td>
+                <td>
+                  <button className="btn btn-sm" onClick={() => void disconnect(integration)}>Disconnect</button>
+                </td>
+              </tr>
+            ))}
+            {integrations.length === 0 && (
+              <tr><td colSpan={4} className="dim">No integrations connected.</td></tr>
+            )}
+          </tbody>
+        </table>
+
+        <form onSubmit={connectGithub} style={{ marginTop: 18 }}>
+          <h3 style={{ fontSize: 14, margin: '0 0 10px' }}>Connect GitHub</h3>
+          <div className="field">
+            <label className="label" htmlFor="github-token">Personal access token</label>
+            <input
+              id="github-token"
+              className="input"
+              type="password"
+              autoComplete="off"
+              required
+              value={githubToken}
+              onChange={(event) => setGithubToken(event.target.value)}
+              placeholder="ghp_…"
+            />
+            <p className="hint">
+              A fine-grained token with read access to your repositories and issues; add issue write
+              if the agent should create issues. It is verified with GitHub before being stored.
+            </p>
+          </div>
+          <button className="btn btn-primary btn-sm" type="submit" disabled={busy}>
+            Connect GitHub
+          </button>
+        </form>
+      </section>
 
       <h2 className="section-title">Model providers</h2>
       <section className="card panel-pad">

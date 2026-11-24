@@ -93,6 +93,17 @@ export interface ProviderConfig {
   headers?: Record<string, string>
 }
 
+export interface ArtifactDraft {
+  title: string
+  kind: 'doc' | 'table'
+  content: string
+}
+
+export interface SavedArtifact {
+  id: string
+  title: string
+}
+
 export interface ProviderHealth {
   providerId: string
   ok: boolean

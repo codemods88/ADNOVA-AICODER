@@ -23,7 +23,9 @@ subscription or API spend**.
 | Token accounting, cost estimation, hard spending cap (default $0) | Working |
 | Live preview: starts the project's dev server, proxies it on an isolated loopback port | Working — static sites and real dev servers (Vite 5 verified end to end) |
 | Git: init, status, diff, log, branch, commit, revert | Working |
-| Accounts, sessions, API tokens, roles, audit log, rate limiting, CSRF | Working |
+| Accounts, sessions, API tokens, roles, admin user management, audit log, rate limiting, CSRF | Working |
+| Artifacts: agent-written documents and tables with a viewer, download and delete | Working |
+| Integrations: per-user GitHub token (verified, encrypted) with agent issue/PR tools | Working |
 | Approval gates for destructive commands and overwrites | Working |
 | Usage dashboard, plan/subscription tables, advertising infrastructure (disabled by default) | Working |
 | `adnova` CLI | Working |

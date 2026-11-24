@@ -1,7 +1,7 @@
 import { existsSync, statSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, relative } from 'node:path'
-import type { ToolCall, ToolDefinition } from './types'
+import type { ArtifactDraft, SavedArtifact, ToolCall, ToolDefinition } from './types'
 import { PathViolationError, classifyCommand, findSecrets, resolveInside } from './safety'
 import type { CommandRunner } from './runner'
 
@@ -24,6 +24,11 @@ export interface ToolHost {
   protectedPaths?: string[]
   /** Run id used for approval bookkeeping. */
   runIdForApproval?: () => string
+  /** Persists an artifact produced by the agent (server-side only). */
+  saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
+  /** GitHub token connected by the run's user, when there is one. */
+  githubToken?: string
+  githubApiBase?: string
 }
 
 export interface ToolOutcome {
@@ -148,6 +153,36 @@ const TOOLS: ToolDefinition[] = [
         args: { type: 'string', description: 'Arguments after "git", e.g. "status --short"' },
       },
       required: ['args'],
+    },
+  },
+  {
+    name: 'create_artifact',
+    description:
+      'Save a deliverable the user can read in the Artifacts panel: a Markdown document or a table (CSV rows). Use it for plans, summaries, reports and data the user asked to keep outside the code files.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Short title shown in the panel' },
+        kind: { type: 'string', description: '"doc" (Markdown) or "table" (CSV)', default: 'doc' },
+        content: { type: 'string', description: 'Markdown or CSV contents (max 200 KB)' },
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'github',
+    description:
+      'Use the GitHub account the user connected in Settings. Actions: list_issues, create_issue, list_pull_requests. Repo is "owner/name".',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', description: 'list_issues | create_issue | list_pull_requests' },
+        repo: { type: 'string', description: 'owner/name' },
+        title: { type: 'string', description: 'Issue title (create_issue)' },
+        body: { type: 'string', description: 'Issue body (create_issue)' },
+        state: { type: 'string', description: 'open | closed | all (list actions)', default: 'open' },
+      },
+      required: ['action', 'repo'],
     },
   },
 ]
@@ -390,6 +425,30 @@ export class ToolRegistry {
               `exit=${result.exitCode}`,
           }
         }
+        case 'create_artifact': {
+          if (!host.saveArtifact) {
+            return {
+              ok: false,
+              blocked: true,
+              output: 'Artifacts need the AD NOVA server; this run has no artifact store.',
+            }
+          }
+          const title = stringArg(args, 'title').trim()
+          const content = stringArg(args, 'content')
+          if (!title) return { ok: false, output: 'title is required' }
+          if (!content.trim()) return { ok: false, output: 'content is required' }
+          if (content.length > 200_000) {
+            return { ok: false, output: 'Artifact content is limited to 200 KB' }
+          }
+          const saved = await host.saveArtifact({
+            title: title.slice(0, 120),
+            kind: stringArg(args, 'kind') === 'table' ? 'table' : 'doc',
+            content,
+          })
+          return { ok: true, output: `Saved artifact "${saved.title}" (${saved.id})` }
+        }
+        case 'github':
+          return githubTool(host, args, call.id)
         default:
           return { ok: false, output: `Tool "${name}" is not implemented` }
       }
@@ -456,6 +515,93 @@ async function searchFallback(root: string, pattern: RegExp, out: string[]): Pro
       /* binary or unreadable */
     }
   }
+}
+
+const GITHUB_REPO = /^[\w.-]+\/[\w.-]+$/
+
+/** GitHub calls are limited to a repo and three actions. */
+async function githubTool(
+  host: ToolHost,
+  args: Record<string, unknown>,
+  callId: string,
+): Promise<ToolOutcome> {
+  if (!host.githubToken) {
+    return {
+      ok: false,
+      blocked: true,
+      output: 'GitHub is not connected for this account. Connect it under Settings → Integrations.',
+    }
+  }
+  const repo = stringArg(args, 'repo').trim()
+  if (!GITHUB_REPO.test(repo)) return { ok: false, output: 'repo must look like "owner/name"' }
+  const action = stringArg(args, 'action') || 'list_issues'
+  const base = (host.githubApiBase ?? 'https://api.github.com').replace(/\/+$/, '')
+  const state = ['open', 'closed', 'all'].includes(stringArg(args, 'state'))
+    ? stringArg(args, 'state')
+    : 'open'
+  const headers: Record<string, string> = {
+    accept: 'application/vnd.github+json',
+    authorization: `Bearer ${host.githubToken}`,
+    'x-github-api-version': '2022-11-28',
+    'user-agent': 'adnova',
+  }
+  try {
+    if (action === 'create_issue') {
+      const title = stringArg(args, 'title').trim()
+      if (!title) return { ok: false, output: 'title is required when creating an issue' }
+      const approved = await host.requestApproval({
+        runId: host.runIdForApproval?.(),
+        callId,
+        name: 'github',
+        args,
+        reason: `Create issue "${title}" in ${repo}`,
+      })
+      if (!approved) return { ok: false, denied: true, output: 'User denied creating the issue.' }
+      const response = await fetch(`${base}/repos/${repo}/issues`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ title, body: stringArg(args, 'body') || undefined }),
+        signal: host.signal,
+      })
+      return githubResult(
+        response,
+        (issue) => `Created #${issue.number}: ${issue.title} ${issue.html_url ?? ''}`.trim(),
+      )
+    }
+    if (action === 'list_issues' || action === 'list_pull_requests') {
+      const kind = action === 'list_issues' ? 'issues' : 'pulls'
+      const response = await fetch(`${base}/repos/${repo}/${kind}?state=${state}&per_page=20`, {
+        headers,
+        signal: host.signal,
+      })
+      return githubResult(response, (items: Array<{ number: number; state: string; title: string }>) =>
+        items.length
+          ? items.map((item) => `#${item.number} [${item.state}] ${item.title}`).join('\n')
+          : '(no items)',
+      )
+    }
+    return {
+      ok: false,
+      output: `Unsupported action "${action}". Use list_issues, create_issue or list_pull_requests.`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      output: `GitHub request failed: ${err instanceof Error ? err.message : String(err)}`,
+    }
+  }
+}
+
+async function githubResult(
+  response: Response,
+  format: (data: any) => string,
+): Promise<ToolOutcome> {
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => '')).slice(0, 300)
+    const hint = response.status === 401 ? 'The stored token was rejected; reconnect GitHub.' : ''
+    return { ok: false, output: `GitHub HTTP ${response.status}. ${hint} ${detail}`.trim() }
+  }
+  return { ok: true, output: format(await response.json()) }
 }
 
 function shellQuote(value: string): string {

@@ -15,6 +15,7 @@ const BASE = `http://127.0.0.1:${PORT}`
 let dataDir = ''
 let serverProc: ReturnType<typeof Bun.spawn> | null = null
 let serverLog = ''
+let githubServer: ReturnType<typeof Bun.serve> | null = null
 
 class Client {
   cookies = new Map<string, string>()
@@ -56,6 +57,20 @@ class Client {
 }
 
 beforeAll(async () => {
+  // Stand-in for api.github.com so no test touches the network.
+  githubServer = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch(req) {
+      const url = new URL(req.url)
+      if (url.pathname === '/user') {
+        return req.headers.get('authorization') === 'Bearer ghp_testtoken1234567890'
+          ? Response.json({ login: 'octocat' })
+          : new Response('bad credentials', { status: 401 })
+      }
+      return new Response('not found', { status: 404 })
+    },
+  })
   dataDir = await mkdtemp(join(tmpdir(), 'adnova-api-'))
   serverProc = Bun.spawn(['bun', 'server/src/index.ts'], {
     cwd: join(import.meta.dir, '..'),
@@ -70,6 +85,7 @@ beforeAll(async () => {
       ADNOVA_ADMIN_EMAIL: 'root@adnova.test',
       ADNOVA_ADMIN_PASSWORD: 'rootpassword123',
       ADNOVA_SESSION_TTL_HOURS: '2',
+      ADNOVA_GITHUB_API_BASE: `http://127.0.0.1:${githubServer.port}`,
       NODE_ENV: 'test',
     },
     stdout: 'pipe',
@@ -110,6 +126,7 @@ beforeAll(async () => {
 }, 40_000)
 
 afterAll(async () => {
+  githubServer?.stop(true)
   serverProc?.kill('SIGTERM')
   await Bun.sleep(300)
   await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
@@ -438,6 +455,68 @@ describe('health and static serving', () => {
     expect(response.status).toBe(404)
     const body = (await response.json()) as { error: string }
     expect(body.error).toBe('Not found')
+  })
+})
+
+describe('artifacts and integrations', () => {
+  test('creates, lists, reads and deletes an artifact', async () => {
+    const client = await new Client().bootstrap()
+    await client.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'alice@example.com', password: 'password1234' },
+    })
+    const project = await client.request('/api/projects', {
+      method: 'POST',
+      body: { name: 'Artifacts' },
+    })
+    expect(project.status).toBe(201)
+    const projectId = project.body.project.id
+
+    const created = await client.request(`/api/projects/${projectId}/artifacts`, {
+      method: 'POST',
+      body: { title: 'Plan', kind: 'doc', content: '# Plan\n\nDo the thing.' },
+    })
+    expect(created.status).toBe(201)
+    const id = created.body.artifact.id
+
+    const list = await client.request(`/api/projects/${projectId}/artifacts`)
+    expect((list.body.artifacts as Array<{ id: string }>).map((a) => a.id)).toContain(id)
+
+    const read = await client.request(`/api/artifacts/${id}`)
+    expect(read.body.artifact.content).toContain('Do the thing')
+
+    const removed = await client.request(`/api/artifacts/${id}`, { method: 'DELETE' })
+    expect(removed.status).toBe(200)
+    expect((await client.request(`/api/artifacts/${id}`)).status).toBe(404)
+  })
+
+  test('verifies a GitHub token before storing it and never returns it', async () => {
+    const client = await new Client().bootstrap()
+    await client.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'alice@example.com', password: 'password1234' },
+    })
+
+    const rejected = await client.request('/api/integrations/github', {
+      method: 'POST',
+      body: { token: 'ghp_wrongtoken1234567890' },
+    })
+    expect(rejected.status).toBe(400)
+
+    const connected = await client.request('/api/integrations/github', {
+      method: 'POST',
+      body: { token: 'ghp_testtoken1234567890' },
+    })
+    expect(connected.status).toBe(201)
+    expect(connected.body.account).toBe('octocat')
+
+    const list = await client.request('/api/integrations')
+    expect(list.body.integrations).toHaveLength(1)
+    expect(JSON.stringify(list.body)).not.toContain('ghp_testtoken')
+
+    const id = list.body.integrations[0].id
+    expect((await client.request(`/api/integrations/${id}`, { method: 'DELETE' })).status).toBe(200)
+    expect((await client.request('/api/integrations')).body.integrations).toHaveLength(0)
   })
 })
 

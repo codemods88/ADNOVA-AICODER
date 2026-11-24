@@ -17,6 +17,8 @@ export interface AppConfig {
   defaultModel?: string
   bootstrapAdmin?: { email: string; password: string }
   trustedOrigins: string[]
+  /** GitHub REST base, overridable so tests can use a local fake. */
+  githubApiBase: string
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -41,6 +43,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       env.ADNOVA_ADMIN_EMAIL && env.ADNOVA_ADMIN_PASSWORD
         ? { email: env.ADNOVA_ADMIN_EMAIL, password: env.ADNOVA_ADMIN_PASSWORD }
         : undefined,
+    githubApiBase: (env.ADNOVA_GITHUB_API_BASE ?? 'https://api.github.com').replace(/\/+$/, ''),
     trustedOrigins: (env.ADNOVA_TRUSTED_ORIGINS ?? '')
       .split(',')
       .map((s) => s.trim())

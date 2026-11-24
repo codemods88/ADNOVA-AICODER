@@ -609,6 +609,7 @@ export function createRoutes(app: App): Router {
       task: message,
       model: body.model,
       context,
+      userId: ctx.user.id,
     })
     app.db.run(
       `INSERT INTO agent_runs (id, project_id, user_id, conversation_id, task, model, status, created_at)
@@ -794,6 +795,112 @@ export function createRoutes(app: App): Router {
   router.delete('/api/providers/:id', admin(async (ctx) => {
     await app.removeProvider(ctx.params.id)
     app.audit(ctx.user.id, 'provider.removed', ctx.params.id, {}, ctx.ip)
+    return json({ ok: true })
+  }))
+
+  // ---------- artifacts ----------
+  router.get('/api/projects/:id/artifacts', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const artifacts = app.db.all<{
+      id: string
+      title: string
+      kind: string
+      created_at: number
+      updated_at: number
+      bytes: number
+      author: string | null
+    }>(
+      `SELECT a.id, a.title, a.kind, a.created_at, a.updated_at, length(a.content) AS bytes,
+              (SELECT name FROM users u WHERE u.id = a.user_id) AS author
+         FROM artifacts a WHERE a.project_id = ? ORDER BY a.created_at DESC LIMIT 100`,
+      project.id,
+    )
+    return json({ artifacts })
+  }))
+
+  router.get('/api/artifacts/:id', auth(async (ctx) => {
+    const row = app.db.get<{
+      id: string
+      project_id: string
+      title: string
+      kind: string
+      content: string
+      created_at: number
+      updated_at: number
+    }>(
+      'SELECT id, project_id, title, kind, content, created_at, updated_at FROM artifacts WHERE id = ?',
+      ctx.params.id,
+    )
+    if (!row) throw new HttpError(404, 'Artifact not found')
+    loadProject(app, ctx.user, row.project_id)
+    return json({ artifact: row })
+  }))
+
+  router.post('/api/projects/:id/artifacts', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const body = await ctx.body<{ title?: string; kind?: string; content?: string }>()
+    const title = String(body.title ?? '').trim().slice(0, 120)
+    const kind = body.kind === 'table' ? 'table' : 'doc'
+    const content = String(body.content ?? '')
+    if (!title) throw new HttpError(400, 'title is required')
+    if (!content.trim()) throw new HttpError(400, 'content is required')
+    if (content.length > 200_000) throw new HttpError(413, 'Artifact content is limited to 200 KB')
+    const id = `art_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+    const now = Date.now()
+    app.db.run(
+      `INSERT INTO artifacts (id, project_id, user_id, title, kind, content, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      project.id,
+      ctx.user.id,
+      title,
+      kind,
+      content,
+      now,
+      now,
+    )
+    app.activity(project.id, ctx.user.id, 'artifact.created', title)
+    return json({ artifact: { id, title, kind, created_at: now, updated_at: now, content } }, { status: 201 })
+  }))
+
+  router.delete('/api/artifacts/:id', mutating(async (ctx) => {
+    const row = app.db.get<{ id: string; project_id: string; title: string }>(
+      'SELECT id, project_id, title FROM artifacts WHERE id = ?',
+      ctx.params.id,
+    )
+    if (!row) throw new HttpError(404, 'Artifact not found')
+    const project = loadProject(app, ctx.user, row.project_id)
+    if (project.owner_id !== ctx.user.id && ctx.user.role !== 'admin') {
+      throw new HttpError(403, 'Only the project owner can delete artifacts')
+    }
+    app.db.run('DELETE FROM artifacts WHERE id = ?', row.id)
+    app.activity(project.id, ctx.user.id, 'artifact.deleted', row.title)
+    return json({ ok: true })
+  }))
+
+  // ---------- integrations ----------
+  router.get('/api/integrations', auth(async (ctx) => {
+    return json({ integrations: app.integrations.list(ctx.user.id) })
+  }))
+
+  router.post('/api/integrations/github', mutating(async (ctx) => {
+    const body = await ctx.body<{ token?: string }>()
+    const token = String(body.token ?? '').trim()
+    if (!/^[A-Za-z0-9_]{20,255}$/.test(token)) {
+      throw new HttpError(400, 'That does not look like a GitHub token')
+    }
+    try {
+      const connected = await app.integrations.connectGithub(ctx.user.id, token)
+      app.audit(ctx.user.id, 'integration.connected', 'github', { account: connected.account }, ctx.ip)
+      return json(connected, { status: 201 })
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : 'GitHub rejected the token')
+    }
+  }))
+
+  router.delete('/api/integrations/:id', mutating(async (ctx) => {
+    app.integrations.disconnect(ctx.user.id, ctx.params.id)
+    app.audit(ctx.user.id, 'integration.disconnected', ctx.params.id, {}, ctx.ip)
     return json({ ok: true })
   }))
 

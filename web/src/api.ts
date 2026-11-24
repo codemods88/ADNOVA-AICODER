@@ -102,6 +102,29 @@ export interface FileEntry {
   size?: number
 }
 
+export interface ArtifactSummary {
+  id: string
+  title: string
+  kind: string
+  created_at: number
+  updated_at: number
+  bytes: number
+  author?: string | null
+}
+
+export interface Artifact extends Omit<ArtifactSummary, 'bytes' | 'author'> {
+  project_id: string
+  content: string
+}
+
+export interface Integration {
+  id: string
+  kind: string
+  label: string
+  account: string | null
+  created_at: number
+}
+
 export interface AgentEvent {
   type: string
   runId: string

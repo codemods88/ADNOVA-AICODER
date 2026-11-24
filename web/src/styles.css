@@ -592,3 +592,28 @@ a:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }
+
+/* Artifacts panel */
+.artifact-panel { display: flex; height: 100%; min-height: 0; }
+.artifact-list { width: 220px; flex: 0 0 220px; border-right: 1px solid var(--border); overflow: auto; }
+.artifact-item {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
+  padding: 7px 9px; background: none; border: 0; color: var(--text); cursor: pointer;
+  border-bottom: 1px solid var(--border);
+}
+.artifact-item:hover { background: var(--surface-2); }
+.artifact-item.active { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--accent); }
+.artifact-title { font-size: 12.5px; font-weight: 600; }
+.artifact-view { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.artifact-header { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.artifact-body { flex: 1; overflow: auto; padding: 14px 16px; }
+.artifact-doc { font-size: 13px; line-height: 1.65; max-width: 860px; }
+.artifact-doc h2 { font-size: 17px; margin: 14px 0 6px; }
+.artifact-doc h3 { font-size: 15px; margin: 12px 0 5px; }
+.artifact-doc h4 { font-size: 13.5px; margin: 10px 0 4px; }
+.artifact-doc p { margin: 8px 0; }
+.artifact-doc code { font-family: var(--font-mono); font-size: 12px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
+.artifact-code { background: var(--surface-2); border-radius: 6px; padding: 10px 12px; overflow: auto; }
+.artifact-code code { background: none; padding: 0; }
+.artifact-li { margin: 2px 0; }
+.artifact-table { font-size: 12.5px; }
