@@ -92,6 +92,7 @@ async function main() {
     providers: [],
     spendLimitUsd: config.spendLimitUsd,
     spentUsd: () => usage.spentUsd,
+    softLimitPercent: config.budgetSoftLimitPercent,
     // Every paid call, including planning and future tools, resolves its budget here.
     budgetFor: budgetSnapshotFor,
     onBlocked: (block) => usage.recordBlock(block),

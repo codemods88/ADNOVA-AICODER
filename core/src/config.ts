@@ -8,6 +8,8 @@ export interface AppConfig {
   port: number
   publicUrl: string
   spendLimitUsd: number
+  /** Per-user budget percentage at which paid calls switch to a free model. */
+  budgetSoftLimitPercent: number
   allowRegistration: boolean
   requireEmailDomain?: string
   adsEnabled: boolean
@@ -30,6 +32,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     port,
     publicUrl: env.ADNOVA_PUBLIC_URL ?? `http://localhost:${port}`,
     spendLimitUsd: Number(env.ADNOVA_SPEND_LIMIT_USD ?? 0),
+    budgetSoftLimitPercent: Number(env.ADNOVA_BUDGET_SOFT_LIMIT_PERCENT ?? 95),
     allowRegistration: env.ADNOVA_ALLOW_REGISTRATION
       ? env.ADNOVA_ALLOW_REGISTRATION === '1'
       : true,

@@ -404,6 +404,93 @@ describe('per-run budget', () => {
   })
 })
 
+describe('budget soft landing', () => {
+  function dualModelGateway(softLimitPercent?: number) {
+    const provider = new OpenAiCompatibleProvider({
+      id: 'fake',
+      kind: 'openai',
+      label: 'Fake OpenAI',
+      baseUrl,
+      enabled: true,
+      models: [{ name: 'fake-model' }, { name: 'free-model' }],
+    })
+    const models: ModelInfo[] = [
+      {
+        id: 'fake:fake-model',
+        providerId: 'fake',
+        name: 'fake-model',
+        label: 'Fake',
+        contextWindow: 128000,
+        inputPerMTokens: 0.5,
+        outputPerMTokens: 0.5,
+        local: false,
+        supportsTools: true,
+      },
+      {
+        id: 'fake:free-model',
+        providerId: 'fake',
+        name: 'free-model',
+        label: 'Free',
+        contextWindow: 128000,
+        inputPerMTokens: 0,
+        outputPerMTokens: 0,
+        local: true,
+        supportsTools: true,
+      },
+    ]
+    return new ModelGateway({
+      models,
+      providers: [provider],
+      spendLimitUsd: 0,
+      retryDelayMs: 1,
+      sleep: async () => undefined,
+      softLimitPercent,
+    })
+  }
+
+  test('uses the free model once the monthly budget reaches the soft threshold', async () => {
+    mode = 'text'
+    const gateway = dualModelGateway()
+    const ids: string[] = []
+    for await (const chunk of gateway.stream({
+      model: 'fake:fake-model',
+      messages: [{ role: 'user', content: 'hello' }],
+      budget: { limitUsd: 100, spentUsd: 96 },
+    })) {
+      if (chunk.modelId) ids.push(chunk.modelId)
+    }
+    expect(ids).toContain('fake:free-model')
+    expect(ids).not.toContain('fake:fake-model')
+    expect(lastPayload.model).toBe('free-model')
+  })
+
+  test('keeps the paid model below the threshold and honours a custom threshold', async () => {
+    mode = 'text'
+    const below = dualModelGateway()
+    const paidIds: string[] = []
+    for await (const chunk of below.stream({
+      model: 'fake:fake-model',
+      messages: [{ role: 'user', content: 'hello' }],
+      budget: { limitUsd: 100, spentUsd: 50 },
+    })) {
+      if (chunk.modelId) paidIds.push(chunk.modelId)
+    }
+    expect(paidIds).toContain('fake:fake-model')
+    expect(lastPayload.model).toBe('fake-model')
+
+    const early = dualModelGateway(50)
+    const earlyIds: string[] = []
+    for await (const chunk of early.stream({
+      model: 'fake:fake-model',
+      messages: [{ role: 'user', content: 'hello' }],
+      budget: { limitUsd: 100, spentUsd: 60 },
+    })) {
+      if (chunk.modelId) earlyIds.push(chunk.modelId)
+    }
+    expect(earlyIds).toContain('fake:free-model')
+  })
+})
+
 describe('image input', () => {
   test('sends an attached image as an image_url part', async () => {
     mode = 'text'

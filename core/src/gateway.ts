@@ -19,11 +19,15 @@ export interface UsageRecord {
   at: number
 }
 
+export const DEFAULT_SOFT_BUDGET_LIMIT_PERCENT = 95
+
 export interface BudgetSnapshot {
   limitUsd: number
   spentUsd: number
   dailyLimitUsd?: number
   dailySpentUsd?: number
+  /** Overrides the gateway threshold for switching to a free model. */
+  softLimitPercent?: number
 }
 
 export interface GatewayOptions {
@@ -37,6 +41,8 @@ export interface GatewayOptions {
   onUsage?: (record: UsageRecord) => void | Promise<void>
   /** Resolves the current allowance for a user before every model call. */
   budgetFor?: (userId: string) => BudgetSnapshot | undefined
+  /** Percentage of a budget at which paid calls switch to a free model (default 95). */
+  softLimitPercent?: number
   /** Called when a budget refuses a model call, so the deployment can record it. */
   onBlocked?: (record: {
     userId?: string
@@ -117,6 +123,20 @@ export class ModelGateway {
   }
 
   /**
+   * Once a budget crosses the soft threshold, paid calls continue on a free
+   * model instead of being killed; with no free model the normal chain (and
+   * eventually the hard stop) applies.
+   */
+  private softLandingCandidates(requested: ModelInfo): ModelInfo[] {
+    if (requested.local) return [requested]
+    const free = this.models.filter(
+      (model) => model.local && model.supportsTools && model.id !== requested.id,
+    )
+    if (!free.length) return this.chain(requested.id)
+    return [...free].sort((a, b) => b.contextWindow - a.contextWindow).slice(0, 3)
+  }
+
+  /**
    * Streams a completion, retrying transient failures and falling back along
    * the configured chain. Yields chunks plus a final synthetic usage chunk.
    */
@@ -137,7 +157,20 @@ export class ModelGateway {
     const budget = request.userId
       ? (this.options.budgetFor?.(request.userId) ?? request.budget)
       : request.budget
-    const candidates = this.chain(request.model)
+    const softPercent =
+      budget?.softLimitPercent ??
+      this.options.softLimitPercent ??
+      DEFAULT_SOFT_BUDGET_LIMIT_PERCENT
+    const requested = this.getModel(request.model)
+    const monthlyShare = budget && budget.limitUsd > 0 ? (budget.spentUsd / budget.limitUsd) * 100 : 0
+    const dailyShare =
+      budget && (budget.dailyLimitUsd ?? 0) > 0
+        ? ((budget.dailySpentUsd ?? 0) / (budget.dailyLimitUsd ?? 1)) * 100
+        : 0
+    const atSoftLimit = Math.max(monthlyShare, dailyShare) >= softPercent
+    const candidates = atSoftLimit
+      ? this.softLandingCandidates(requested)
+      : this.chain(request.model)
     let lastError: unknown
 
     for (const model of candidates) {
