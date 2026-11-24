@@ -27,7 +27,7 @@ const BASE_RULES = `You are part of AD NOVA AI CODER, an autonomous software eng
 
 Operating rules:
 - Inspect before you change: list and read the relevant files first.
-- Make the smallest change that fully solves the task.
+- Make the smallest change that fully solves the task. Edit existing files with apply_patch or replace_in_file; use write_file only for new files.
 - Never invent file contents or claim a command ran when it did not.
 - Use tools for every filesystem or shell action; do not describe work you have not performed.
 - If a command fails, read the error and fix the cause.

@@ -236,3 +236,79 @@ describe('git tool', () => {
     expect(status.ok).toBe(true)
   })
 })
+
+describe('patch edits', () => {
+  test('applies a multi-file unified diff and returns it for review', async () => {
+    await writeFile(join(root, 'src', 'index.ts'), 'export const value = 1\n')
+    await writeFile(join(root, 'README.md'), '# Demo\n\nhello world\n')
+    const patch = [
+      '--- a/src/index.ts',
+      '+++ b/src/index.ts',
+      '@@ -1,1 +1,2 @@',
+      '-export const value = 1',
+      '+export const value = 2',
+      '+export const other = 3',
+      '--- a/README.md',
+      '+++ b/README.md',
+      '@@ -1,3 +1,3 @@',
+      ' # Demo',
+      ' ',
+      '-hello world',
+      '+hello AD NOVA',
+      '',
+    ].join('\n')
+
+    const result = await registry.execute(call('apply_patch', { patch }), host())
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('Updated 2 file(s)')
+    expect(result.output).toContain('src/index.ts (+2 -1)')
+    expect(result.output).toContain('+export const value = 2')
+    expect(result.output).toContain('-hello world')
+    expect(await readFile(join(root, 'src', 'index.ts'), 'utf8')).toBe(
+      'export const value = 2\nexport const other = 3\n',
+    )
+    expect(await readFile(join(root, 'README.md'), 'utf8')).toBe('# Demo\n\nhello AD NOVA\n')
+  })
+
+  test('writes nothing when a hunk does not apply', async () => {
+    await writeFile(join(root, 'src', 'index.ts'), 'export const value = 2\n')
+    const patch = [
+      '--- a/src/index.ts',
+      '+++ b/src/index.ts',
+      '@@ -1,1 +1,1 @@',
+      '-export const value = 999',
+      '+export const value = 4',
+      '',
+    ].join('\n')
+    const result = await registry.execute(call('apply_patch', { patch }), host())
+    expect(result.ok).toBe(false)
+    expect(result.output).toContain('does not apply')
+    expect(await readFile(join(root, 'src', 'index.ts'), 'utf8')).toBe('export const value = 2\n')
+  })
+
+  test('refuses to create files and points at write_file', async () => {
+    const patch = ['--- /dev/null', '+++ b/new.txt', '@@ -0,0 +1,1 @@', '+new file', ''].join('\n')
+    const result = await registry.execute(call('apply_patch', { patch }), host())
+    expect(result.ok).toBe(false)
+    expect(result.output).toContain('write_file')
+    await expect(stat(join(root, 'new.txt'))).rejects.toThrow()
+  })
+
+  test('rejects paths outside the workspace', async () => {
+    const patch = ['--- a/../escape.txt', '+++ b/../escape.txt', '@@ -1,1 +1,1 @@', '-a', '+b', ''].join('\n')
+    const result = await registry.execute(call('apply_patch', { patch }), host())
+    expect(result.ok).toBe(false)
+    expect(result.output.toLowerCase()).toContain('workspace')
+  })
+
+  test('shows the change made by replace_in_file', async () => {
+    await writeFile(join(root, 'src', 'index.ts'), 'export const value = 2\n')
+    const result = await registry.execute(
+      call('replace_in_file', { path: 'src/index.ts', search: 'value = 2', replace: 'value = 5' }),
+      host(),
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('-export const value = 2')
+    expect(result.output).toContain('+export const value = 5')
+  })
+})

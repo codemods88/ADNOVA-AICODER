@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, relative } from 'node:path'
 import type { ArtifactDraft, SavedArtifact, ToolCall, ToolDefinition } from './types'
 import { PathViolationError, classifyCommand, findSecrets, resolveInside } from './safety'
+import { PatchError, applyHunks, fileDiff, parseUnifiedDiff } from './patch'
 import type { CommandRunner } from './runner'
 
 export interface ToolRequest {
@@ -106,6 +107,18 @@ const TOOLS: ToolDefinition[] = [
         replace: { type: 'string', description: 'Replacement text' },
       },
       required: ['path', 'search', 'replace'],
+    },
+  },
+  {
+    name: 'apply_patch',
+    description:
+      'Apply a unified diff to existing files instead of rewriting them. Use "--- a/path", "+++ b/path" and "@@" hunks. All hunks must apply or nothing is written. Use write_file to create new files.',
+    parameters: {
+      type: 'object',
+      properties: {
+        patch: { type: 'string', description: 'Unified diff touching one or more existing files' },
+      },
+      required: ['patch'],
     },
   },
   {
@@ -363,8 +376,65 @@ export class ToolRegistry {
               }
             }
             await writeFile(absolute, next, 'utf8')
-            return { ok: true, output: `Replaced 1 occurrence in ${path}` }
+            return {
+              ok: true,
+              output: `Replaced 1 occurrence in ${path}\n\n${fileDiff(path, current, next)}`,
+            }
           })
+        }
+        case 'apply_patch': {
+          const patchText = stringArg(args, 'patch')
+          if (!patchText.trim()) return { ok: false, output: 'patch must not be empty' }
+          let targets
+          try {
+            targets = parseUnifiedDiff(patchText)
+          } catch (err) {
+            return { ok: false, output: err instanceof PatchError ? err.message : String(err) }
+          }
+          const changes: Array<{ path: string; absolute: string; before: string; after: string }> = []
+          try {
+            for (const target of targets) {
+              const targetAbs = resolveInside(host.workspace, target.path)
+              if (blocks.some((prefix) => relative(host.workspace, targetAbs).startsWith(prefix))) {
+                return { ok: false, blocked: true, output: `Path "${target.path}" is protected` }
+              }
+              if (!existsSync(targetAbs)) {
+                return {
+                  ok: false,
+                  output: `${target.path} does not exist; apply_patch only edits existing files. Use write_file to create it.`,
+                }
+              }
+              const before = await readFile(targetAbs, 'utf8')
+              const after = applyHunks(before, target.hunks, target.path)
+              const secrets = findSecrets(after)
+              if (secrets.length) {
+                return {
+                  ok: false,
+                  blocked: true,
+                  output: `Refusing to write credentials (${secrets.join(', ')}) into ${target.path}.`,
+                }
+              }
+              changes.push({ path: target.path, absolute: targetAbs, before, after })
+            }
+          } catch (err) {
+            return { ok: false, output: err instanceof PatchError ? err.message : String(err) }
+          }
+          for (const change of changes) {
+            await withLock(this.locks, change.absolute, async () => {
+              await writeFile(change.absolute, change.after, 'utf8')
+            })
+          }
+          const counts = changes.map((change) => {
+            const diff = fileDiff(change.path, change.before, change.after)
+            const added = diff.split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++')).length
+            const removed = diff.split('\n').filter((line) => line.startsWith('-') && !line.startsWith('---')).length
+            return { diff, added, removed }
+          })
+          const header = changes
+            .map((change, i) => `${change.path} (+${counts[i]!.added} -${counts[i]!.removed})`)
+            .join('\n')
+          const body = counts.map((count) => count.diff).join('\n\n')
+          return { ok: true, output: `Updated ${changes.length} file(s)\n${header}\n\n${body}`.slice(0, 12_000) }
         }
         case 'delete_file': {
           const approved = await host.requestApproval({

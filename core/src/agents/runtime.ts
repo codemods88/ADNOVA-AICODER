@@ -282,7 +282,7 @@ export class AgentRun {
             githubApiBase: this.options.githubApiBase,
           })
           const durationMs = Date.now() - started
-          if (outcome.ok && ['write_file', 'replace_in_file', 'delete_file'].includes(call.function.name)) {
+          if (outcome.ok && ['write_file', 'replace_in_file', 'apply_patch', 'delete_file'].includes(call.function.name)) {
             edited = true
           }
           const output = outcome.output.slice(0, 12_000)
