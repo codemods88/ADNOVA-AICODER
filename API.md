@@ -161,7 +161,7 @@ A connected GitHub token enables the agent's `github` tool (`list_issues`, `crea
 `spendUncapped: true` means a keyed provider is enabled while `ADNOVA_SPEND_LIMIT_USD` is 0, so paid
 inference has no ceiling. It is returned by `/api/auth/me` and `/api/admin/overview`.
 
-`GET /api/usage` → `{ summary: { promptTokens, completionTokens, totalTokens, costUsd, runs, byModel, byDay, dailyTokenLimit, tokensToday }, budget: { limitUsd, source, periodStart, resetsAt, spentUsd, remainingUsd }, spendLimitUsd, spentUsd }`.
+`GET /api/usage` → `{ summary: { promptTokens, completionTokens, totalTokens, costUsd, runs, byModel, byDay, dailyTokenLimit, tokensToday }, budget: { limitUsd, source, periodStart, resetsAt, spentUsd, remainingUsd, usedPercent, level, projectedMonthEndUsd }, spendLimitUsd, spentUsd }`. `level` is `ok`, `warn` (80%), `critical` (95%) or `exhausted` (100%).
 
 ## Budgets
 
@@ -176,6 +176,9 @@ the message names the limit and reset date; a run that already started is allowe
 | POST | `/api/admin/users/:id/budget/reset` | Starts a fresh spending window without changing the limit |
 
 Both are admin-only and written to the audit log as `admin.budget_set` / `admin.budget_reset`.
+
+`GET /api/admin/overview` also returns `usage.topSpenders` for the current UTC month: the five highest
+accounts as `{ userId, email, costUsd, budgetLimitUsd, usedPercent }`.
 
 ## Preview
 

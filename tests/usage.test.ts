@@ -100,6 +100,37 @@ describe('per-user monthly budget', () => {
     expect(ledger.budgetFor('u1').remainingUsd).toBe(3)
   })
 
+  test('warns at 80% and 95%, and projects month end from the burn rate', () => {
+    db.run(
+      "INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u3', 'u3@example.com', 'x', 'user', 'pro', ?)",
+      NOW,
+    )
+    const spend = (cost: number) =>
+      db.run(
+        `INSERT INTO usage_events (user_id, model_id, provider_id, prompt_tokens, completion_tokens, cost_usd, at)
+         VALUES ('u3', 'model', 'provider', 1, 1, ?, ?)`,
+        cost,
+        NOW,
+      )
+
+    spend(41)
+    const warned = ledger.budgetFor('u3', NOW)
+    expect(warned.usedPercent).toBe(82)
+    expect(warned.level).toBe('warn')
+
+    const monthStart = Date.UTC(2026, 4, 1)
+    const windowMs = Date.UTC(2026, 5, 1) - monthStart
+    const projected = Math.round((41 / ((NOW - monthStart) / windowMs)) * 100) / 100
+    expect(projected).toBeGreaterThan(80)
+    expect(warned.projectedMonthEndUsd).toBeCloseTo(projected, 2)
+
+    spend(7)
+    expect(ledger.budgetFor('u3', NOW).level).toBe('critical')
+
+    spend(2)
+    expect(ledger.budgetFor('u3', NOW).level).toBe('exhausted')
+  })
+
   test('a user with no allotment anywhere is unlimited by the budget gate', () => {
     db.run("INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u2', 'u2@example.com', 'x', 'user', 'free', ?)", NOW)
     const budget = ledger.budgetFor('u2', NOW)

@@ -9,6 +9,13 @@ interface Overview {
     runs: number
     tokens: number
     recent: Array<{ day: string; tokens: number; costUsd: number }>
+    topSpenders: Array<{
+      userId: string
+      email: string
+      costUsd: number
+      budgetLimitUsd: number
+      usedPercent: number
+    }>
   }
   spendLimitUsd: number
   /** Paid inference is authorised but no limit is set. */
@@ -230,6 +237,30 @@ export function AdminScreen({
               </div>
             </div>
           </div>
+
+          <section className="card panel-pad" style={{ marginTop: 18 }}>
+            <h2 style={{ margin: '0 0 10px', fontSize: 15 }}>Top spenders this month</h2>
+            {overview.usage.topSpenders.length === 0 ? (
+              <p className="dim" style={{ margin: 0, fontSize: 12 }}>No spending recorded this month.</p>
+            ) : (
+              <table className="table">
+                <thead><tr><th>Account</th><th>Spent</th><th>Budget</th></tr></thead>
+                <tbody>
+                  {overview.usage.topSpenders.map((row) => (
+                    <tr key={row.userId}>
+                      <td className="mono" style={{ fontSize: 12 }}>{row.email}</td>
+                      <td>{formatMoney(row.costUsd)}</td>
+                      <td>
+                        {row.budgetLimitUsd > 0
+                          ? `${row.usedPercent}% of ${formatMoney(row.budgetLimitUsd)}`
+                          : <span className="dim">no budget</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
 
           <div className="two-col" style={{ marginTop: 18 }}>
             <section className="card panel-pad">

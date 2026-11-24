@@ -31,6 +31,12 @@ export interface UserBudget {
   resetsAt: number
   spentUsd: number
   remainingUsd: number
+  /** Share of the allotment used, rounded to one decimal. */
+  usedPercent: number
+  /** UI band: ok (<80%), warn (>=80%), critical (>=95%), exhausted (>=100%). */
+  level: 'ok' | 'warn' | 'critical' | 'exhausted'
+  /** Spend extrapolated to the end of the window at the current burn rate. */
+  projectedMonthEndUsd: number
 }
 
 const FALLBACK_PLAN: PlanLimits = {
@@ -211,13 +217,32 @@ export class UsageLedger {
     const anchor = Number(row?.period_start ?? 0)
     const periodStart = anchor > monthStart ? anchor : monthStart
     const spentUsd = this.spentBetween(userId, periodStart)
+    const resetsAt = utcNextMonthStart(now)
+    const windowMs = resetsAt - monthStart
+    const elapsed = Math.min(Math.max(now - periodStart, 0), windowMs)
+    const fraction = windowMs > 0 ? elapsed / windowMs : 0
+    const usedPercent = limitUsd > 0 ? Math.round((spentUsd / limitUsd) * 1000) / 10 : 0
+    const level: UserBudget['level'] =
+      limitUsd <= 0 || spentUsd <= 0
+        ? 'ok'
+        : spentUsd >= limitUsd
+          ? 'exhausted'
+          : usedPercent >= 95
+            ? 'critical'
+            : usedPercent >= 80
+              ? 'warn'
+              : 'ok'
     return {
       limitUsd,
       source,
       periodStart,
-      resetsAt: utcNextMonthStart(now),
+      resetsAt,
       spentUsd,
       remainingUsd: limitUsd > 0 ? Math.max(0, limitUsd - spentUsd) : 0,
+      usedPercent,
+      level,
+      projectedMonthEndUsd:
+        fraction > 0 ? Math.round((spentUsd / fraction) * 100) / 100 : spentUsd,
     }
   }
 
@@ -322,6 +347,13 @@ export class UsageLedger {
     runs: number
     tokens: number
     recent: Array<{ day: string; tokens: number; costUsd: number }>
+    topSpenders: Array<{
+      userId: string
+      email: string
+      costUsd: number
+      budgetLimitUsd: number
+      usedPercent: number
+    }>
   } {
     const totals = this.db.get<{ tokens: number | null; cost: number | null }>(
       'SELECT SUM(prompt_tokens + completion_tokens) AS tokens, SUM(cost_usd) AS cost FROM usage_events',
@@ -333,6 +365,12 @@ export class UsageLedger {
       `SELECT date(at / 1000, 'unixepoch') AS day, SUM(prompt_tokens + completion_tokens) AS tokens, SUM(cost_usd) AS cost
        FROM usage_events GROUP BY day ORDER BY day DESC LIMIT 14`,
     )
+    const spenders = this.db.all<{ id: string; email: string; cost: number | null }>(
+      `SELECT u.id, u.email, SUM(e.cost_usd) AS cost
+       FROM usage_events e JOIN users u ON u.id = e.user_id
+       WHERE e.at >= ? GROUP BY u.id ORDER BY cost DESC LIMIT 5`,
+      utcMonthStart(Date.now()),
+    )
     return {
       costUsd: Number(totals?.cost ?? 0),
       tokens: Number(totals?.tokens ?? 0),
@@ -340,6 +378,16 @@ export class UsageLedger {
       projects: Number(projects?.n ?? 0),
       runs: Number(runs?.n ?? 0),
       recent: recent.map((r) => ({ day: r.day, tokens: Number(r.tokens ?? 0), costUsd: Number(r.cost ?? 0) })),
+      topSpenders: spenders.map((row) => {
+        const budget = this.budgetFor(row.id)
+        return {
+          userId: row.id,
+          email: row.email,
+          costUsd: Number(row.cost ?? 0),
+          budgetLimitUsd: budget.limitUsd,
+          usedPercent: budget.usedPercent,
+        }
+      }),
     }
   }
 }

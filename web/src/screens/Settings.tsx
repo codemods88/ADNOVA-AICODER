@@ -19,6 +19,9 @@ interface UserBudgetView {
   spentUsd: number
   remainingUsd: number
   resetsAt: number
+  usedPercent: number
+  level: 'ok' | 'warn' | 'critical' | 'exhausted'
+  projectedMonthEndUsd: number
 }
 
 interface UsageSummary {
@@ -314,12 +317,21 @@ export function SettingsScreen({
                     <div className="k">Budget left</div>
                     <div className="v">{formatMoney(budget.remainingUsd)}</div>
                     <div className="hint" style={{ marginTop: 2 }}>
-                      of {formatMoney(budget.limitUsd)} · resets{' '}
+                      of {formatMoney(budget.limitUsd)} · projected {formatMoney(budget.projectedMonthEndUsd)} · resets{' '}
                       {new Date(budget.resetsAt).toLocaleDateString()}
                     </div>
                   </div>
                 )}
               </div>
+              {budget && budget.limitUsd > 0 && (budget.level === 'warn' || budget.level === 'critical') && (
+                <div className="alert alert-warn" role="alert" style={{ marginBottom: 12 }}>
+                  <span>
+                    <strong>{budget.level === 'critical' ? '95% of your monthly budget is used' : '80% of your monthly budget is used'}</strong>{' '}
+                    ({formatMoney(budget.spentUsd)} of {formatMoney(budget.limitUsd)}, {budget.usedPercent}%). At the
+                    current rate you will reach about {formatMoney(budget.projectedMonthEndUsd)} by month end.
+                  </span>
+                </div>
+              )}
               {budget && budget.limitUsd > 0 && budget.remainingUsd <= 0 && (
                 <div className="alert alert-warn" role="alert" style={{ marginBottom: 12 }}>
                   <span>

@@ -467,6 +467,7 @@ describe('administration', () => {
     expect(overview.status).toBe(200)
     expect(overview.body.sandboxMode).toBe('local')
     expect(overview.body.adsEnabled).toBe(false)
+    expect(Array.isArray(overview.body.usage.topSpenders)).toBe(true)
 
     const campaign = await admin.request('/api/admin/campaigns', {
       method: 'POST',
