@@ -292,6 +292,22 @@ describe('automatic verification', () => {
     expect(detectVerifyCommand(root)).toBeNull()
   })
 
+  test('falls back to test, then build, and uses the project package manager', async () => {
+    const dir = join(root, 'verify-fallback')
+    await mkdir(dir, { recursive: true })
+    const setScripts = (scripts: Record<string, string>) =>
+      writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'fallback', scripts }))
+
+    await setScripts({ test: 'node check.js', build: 'node check.js' })
+    expect(detectVerifyCommand(dir)).toEqual({ command: 'bun run test', label: 'test' })
+
+    await setScripts({ build: 'node check.js' })
+    expect(detectVerifyCommand(dir)).toEqual({ command: 'bun run build', label: 'build' })
+
+    await writeFile(join(dir, 'package-lock.json'), '{}')
+    expect(detectVerifyCommand(dir)).toEqual({ command: 'npm run build', label: 'build' })
+  })
+
   test('feeds a failed check back and reports success only after the fix', async () => {
     const dir = await makeProject('verify-fix')
     const events: AgentEvent[] = []
