@@ -326,8 +326,8 @@ export function AdminScreen({
           {overview.unpricedModels.length > 0 && (
             <div className="alert alert-warn" role="alert" style={{ marginBottom: 16 }}>
               <div>
-                <strong>Unpriced paid models.</strong> Calls to these models record $0, so budgets
-                never see that spend. Set both prices to include them.
+                <strong>Unpriced paid models.</strong> Calls to these models are refused until
+                both prices are set; otherwise their cost would record $0 and bypass budgets.
                 <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
                   {overview.unpricedModels.map((model) => (
                     <li key={model.id} style={{ fontSize: 12.5, marginBottom: 4 }}>

@@ -9,7 +9,14 @@ import type {
   ToolDefinition,
 } from './types'
 import { GatewayError } from './types'
-import { EMPTY_USAGE, addUsage, assertWithinSpendLimit, estimateMessagesTokens, usageCost } from './pricing'
+import {
+  EMPTY_USAGE,
+  addUsage,
+  assertModelPriced,
+  assertWithinSpendLimit,
+  estimateMessagesTokens,
+  usageCost,
+} from './pricing'
 
 export interface UsageRecord {
   modelId: string
@@ -189,6 +196,12 @@ export class ModelGateway {
     budget: BudgetSnapshot | undefined,
     providerKeyPresent: boolean,
   ): void {
+    // Refuse before the budget wording wraps this configuration error.
+    try {
+      assertModelPriced(model)
+    } catch (err) {
+      throw new GatewayError(errorMessage(err), 'spend_limit')
+    }
     if (budget?.dailyLimitUsd) {
       const spentUsd = budget.dailySpentUsd ?? 0
       try {

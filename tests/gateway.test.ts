@@ -405,6 +405,55 @@ describe('per-run budget', () => {
   })
 })
 
+describe('unpriced paid models', () => {
+  test('refuses the call without contacting the provider and names the model', async () => {
+    mode = 'text'
+    const config: ProviderConfig = {
+      id: 'fake',
+      kind: 'openai',
+      label: 'Fake OpenAI',
+      baseUrl,
+      enabled: true,
+      models: [{ name: 'unpriced-model' }],
+    }
+    const models: ModelInfo[] = [
+      {
+        id: 'fake:unpriced-model',
+        providerId: 'fake',
+        name: 'unpriced-model',
+        label: 'Unpriced',
+        contextWindow: 128000,
+        inputPerMTokens: 0,
+        outputPerMTokens: 0,
+        local: false,
+        supportsTools: true,
+      },
+    ]
+    const gateway = new ModelGateway({
+      models,
+      providers: [new OpenAiCompatibleProvider(config)],
+      spendLimitUsd: 100,
+      retryDelayMs: 1,
+      sleep: async () => undefined,
+    })
+    const before = requests
+    let error: unknown
+    try {
+      for await (const _chunk of gateway.stream({
+        messages: [{ role: 'user', content: 'hello' }],
+      })) {
+        // no chunks expected
+      }
+    } catch (err) {
+      error = err
+    }
+    expect(error).toBeInstanceOf(GatewayError)
+    expect((error as Error).message).toContain('fake:unpriced-model')
+    expect((error as Error).message).toContain('no price configured')
+    expect(requests).toBe(before)
+  })
+})
+
 describe('budget soft landing', () => {
   test('accepts a valid threshold and clamps invalid values to the default', () => {
     expect(loadConfig({ ADNOVA_BUDGET_SOFT_LIMIT_PERCENT: '80' }).budgetSoftLimitPercent).toBe(80)

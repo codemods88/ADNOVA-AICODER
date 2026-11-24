@@ -43,10 +43,22 @@ export const EMPTY_USAGE: TokenUsage = {
 }
 
 /**
- * Spend guard. A paid model is authorised either by an API key attached to its
- * provider (an explicit owner action) or by a positive spending limit. When a
- * limit is set it is always enforced, whether or not a key is present.
+ * Spend guard. Local models are always allowed; a paid model with no input or
+ * output price is refused because its cost would record as $0. A priced model
+ * is authorised by a provider key or a positive spending limit, and a positive
+ * limit is always enforced whether or not a key is present.
  */
+/** Paid models need both prices so their cost reaches the ledger and budgets. */
+export function assertModelPriced(model: ModelInfo): void {
+  if (model.local) return
+  if (model.inputPerMTokens <= 0 || model.outputPerMTokens <= 0) {
+    throw new Error(
+      `Model "${model.id}" is an enabled paid model with no price configured, so its cost would record as $0 and bypass budgets. ` +
+        'Set its input and output price under Administration before using it.',
+    )
+  }
+}
+
 export function assertWithinSpendLimit(options: {
   spentUsd: number
   limitUsd: number
@@ -57,8 +69,8 @@ export function assertWithinSpendLimit(options: {
 }): void {
   const { spentUsd, limitUsd, model, projectedUsd = 0, providerKeyPresent = false } = options
   const allowance = Math.max(0, limitUsd)
-  const free = model.inputPerMTokens === 0 && model.outputPerMTokens === 0
-  if (free) return
+  if (model.local) return
+  assertModelPriced(model)
   if (allowance <= 0 && !providerKeyPresent) {
     throw new Error(
       `Model "${model.id}" is a paid cloud model and provider "${model.providerId}" has no API key. ` +
