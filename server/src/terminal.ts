@@ -1,4 +1,4 @@
-import { scrubEnv } from '@adnova/core'
+import { redactSecrets, scrubEnv } from '@adnova/core'
 import type { WorkspaceManager } from './workspace'
 
 interface TerminalSession {
@@ -17,9 +17,19 @@ export class TerminalManager {
   private sessions = new Map<string, TerminalSession>()
   private maxSessions: number
 
-  constructor(private workspaces: WorkspaceManager, options: { maxSessions?: number } = {}) {
+  constructor(
+    private workspaces: WorkspaceManager,
+    options: {
+      maxSessions?: number
+      /** Decrypted per-project secrets, injected into the shell. */
+      secrets?: (projectId: string) => Record<string, string>
+    } = {},
+  ) {
     this.maxSessions = options.maxSessions ?? 12
+    this.secretEnv = options.secrets
   }
+
+  private secretEnv?: (projectId: string) => Record<string, string>
 
   count(): number {
     return this.sessions.size
@@ -31,6 +41,8 @@ export class TerminalManager {
       return
     }
     const workspace = this.workspaces.rootFor(projectId)
+    const injected = this.secretEnv?.(projectId) ?? {}
+    const redactions = Object.values(injected)
     const shell = Bun.which('script')
       ? ['script', '-qfc', 'bash', '/dev/null']
       : ['bash', '-i']
@@ -38,6 +50,7 @@ export class TerminalManager {
       cwd: workspace.root,
       env: {
         ...scrubEnv(process.env),
+        ...injected,
         TERM: 'xterm-256color',
         PS1: '\\[\\e[36m\\]adnova\\[\\e[0m\\]:\\w$ ',
       } as Record<string, string>,
@@ -56,7 +69,8 @@ export class TerminalManager {
         while (!session.closed) {
           const { done, value } = await reader.read()
           if (done) break
-          send(JSON.stringify({ type: 'output', data: decoder.decode(value, { stream: true }) }))
+          const text = redactSecrets(decoder.decode(value, { stream: true }), redactions)
+          send(JSON.stringify({ type: 'output', data: text }))
         }
       } catch {
         /* socket closed */

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { resolveInside, scrubEnv } from '@adnova/core'
+import { redactSecrets, resolveInside, scrubEnv } from '@adnova/core'
 import type { CommandResult, RunCommandOptions } from '@adnova/core'
 
 export interface Workspace {
@@ -70,7 +70,12 @@ createServer((req, res) => {
 export class WorkspaceManager {
   constructor(
     private dataDir: string,
-    private options: { sandboxMode: 'local' | 'docker'; dockerImage?: string } = {
+    private options: {
+      sandboxMode: 'local' | 'docker'
+      dockerImage?: string
+      /** Decrypted per-project secrets, injected into every command. */
+      secrets?: (projectId: string) => Record<string, string>
+    } = {
       sandboxMode: 'local',
     },
   ) {}
@@ -137,8 +142,11 @@ export class WorkspaceManager {
     const workspace = this.rootFor(projectId)
     const started = Date.now()
     const timeoutMs = Math.min(options.timeoutMs ?? 120_000, 600_000)
+    const injected = this.options.secrets?.(projectId) ?? {}
+    const redactions = Object.values(injected)
     const env = {
       ...scrubEnv(process.env),
+      ...injected,
       ...(options.env ?? {}),
     }
 
@@ -161,12 +169,21 @@ export class WorkspaceManager {
         '/workspace',
         '-e',
         `PORT=${env.PORT ?? ''}`,
+        ...Object.entries(injected).flatMap(([name, value]) => ['-e', `${name}=${value}`]),
         image,
         'bash',
         '-lc',
         command,
       ]
-      return this.spawnAndCollect(['docker', ...dockerArgs], workspace.root, timeoutMs, {}, started, options.signal)
+      return this.spawnAndCollect(
+        ['docker', ...dockerArgs],
+        workspace.root,
+        timeoutMs,
+        {},
+        started,
+        options.signal,
+        redactions,
+      )
     }
 
     const limit = Bun.which('prlimit')
@@ -181,7 +198,7 @@ export class WorkspaceManager {
           command,
         ]
       : ['bash', '-lc', command]
-    return this.spawnAndCollect(argv, workspace.root, timeoutMs, env, started, options.signal)
+    return this.spawnAndCollect(argv, workspace.root, timeoutMs, env, started, options.signal, redactions)
   }
 
   private async spawnAndCollect(
@@ -191,6 +208,7 @@ export class WorkspaceManager {
     env: Record<string, string>,
     started: number,
     signal?: AbortSignal,
+    redactions: string[] = [],
   ): Promise<CommandResult> {
     const proc = Bun.spawn(argv, {
       cwd,
@@ -213,10 +231,11 @@ export class WorkspaceManager {
         proc.exited,
       ])
       const cap = (text: string) => (text.length > 512_000 ? `${text.slice(0, 512_000)}\n[truncated]` : text)
+      // Secret values never leave the workspace in command output.
       return {
         exitCode: timedOut ? 124 : exitCode,
-        stdout: cap(stdout),
-        stderr: cap(stderr),
+        stdout: cap(redactSecrets(stdout, redactions)),
+        stderr: cap(redactSecrets(stderr, redactions)),
         durationMs: Date.now() - started,
         timedOut,
       }

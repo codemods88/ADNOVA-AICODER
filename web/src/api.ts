@@ -52,6 +52,11 @@ export async function api<T>(
   return data as T
 }
 
+export interface ProjectSecret {
+  name: string
+  updatedAt: number
+}
+
 export interface ModelInfo {
   id: string
   providerId: string

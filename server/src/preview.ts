@@ -2,7 +2,7 @@ import type { ServerWebSocket } from 'bun'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { scrubEnv } from '@adnova/core'
+import { redactSecrets, scrubEnv } from '@adnova/core'
 import type { WorkspaceManager } from './workspace'
 
 export interface PreviewState {
@@ -34,8 +34,16 @@ export class PreviewManager {
   private sessions = new Map<string, PreviewState>()
   private processes = new Map<string, ReturnType<typeof Bun.spawn>>()
   private staticServers = new Map<string, ReturnType<typeof Bun.serve>>()
+  /** Secret values to mask in dev-server logs, per project. */
+  private redactions = new Map<string, string[]>()
 
-  constructor(private workspaces: WorkspaceManager) {}
+  constructor(
+    private workspaces: WorkspaceManager,
+    private options: {
+      /** Decrypted per-project secrets, injected into the dev server. */
+      secrets?: (projectId: string) => Record<string, string>
+    } = {},
+  ) {}
 
   get(projectId: string): PreviewState | undefined {
     return this.sessions.get(projectId)
@@ -44,8 +52,9 @@ export class PreviewManager {
   private log(projectId: string, chunk: string): void {
     const state = this.sessions.get(projectId)
     if (!state) return
+    const redactions = this.redactions.get(projectId) ?? []
     for (const raw of chunk.split('\n').filter(Boolean)) {
-      const line = stripAnsi(raw)
+      const line = redactSecrets(stripAnsi(raw), redactions)
       state.logs.push(line.slice(0, 500))
       // Frameworks such as Vite and Next ignore PORT and print the port they
       // actually bound. Trust that over the port we asked for.
@@ -64,6 +73,8 @@ export class PreviewManager {
 
     const workspace = this.workspaces.rootFor(projectId)
     const port = await freePort()
+    const injected = this.options.secrets?.(projectId) ?? {}
+    this.redactions.set(projectId, Object.values(injected))
     const command = await detectCommand(workspace.root)
     const state: PreviewState = {
       projectId,
@@ -112,6 +123,7 @@ export class PreviewManager {
         cwd: workspace.root,
         env: {
           ...scrubEnv(process.env),
+          ...injected,
           PORT: String(port),
           HOST: '0.0.0.0',
           BROWSER: 'none',
@@ -180,6 +192,7 @@ export class PreviewManager {
       server.stop(true)
       this.staticServers.delete(projectId)
     }
+    this.redactions.delete(projectId)
     const state = this.sessions.get(projectId)
     if (state && state.status !== 'failed') {
       state.status = 'stopped'

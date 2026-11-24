@@ -111,6 +111,22 @@ const SECRET_PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: 'Generic API secret', re: /\b(api[_-]?key|secret|password|token)\s*[:=]\s*['"][^'"\s]{16,}['"]/i },
 ]
 
+/**
+ * Replaces known secret values with a marker. Used on command and terminal
+ * output before it reaches logs, the UI or a model, so a project secret can
+ * never be read back out of a failing command.
+ */
+export function redactSecrets(text: string, values: Iterable<string>): string {
+  let out = text
+  for (const value of values) {
+    // Very short values would mangle ordinary output.
+    if (!value || value.length < 4) continue
+    if (!out.includes(value)) continue
+    out = out.split(value).join('***')
+  }
+  return out
+}
+
 export function findSecrets(text: string): string[] {
   const found: string[] = []
   for (const { name, re } of SECRET_PATTERNS) {

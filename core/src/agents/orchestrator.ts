@@ -37,6 +37,7 @@ export interface RunToolContext {
   githubToken?: string
   githubApiBase?: string
   capturePreview?: PreviewCaptureHook
+  redact?: (text: string) => string
 }
 
 export interface OrchestratorOptions {

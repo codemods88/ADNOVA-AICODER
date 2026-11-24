@@ -131,6 +131,16 @@ The server persists every event in `agent_events`, so a reload can reconstruct t
 
 Agents create artifacts with the `create_artifact` tool; documents are Markdown and tables are CSV.
 
+## Project secrets
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/projects/:id/secrets` | Names and update times only; values are never returned |
+| PUT | `/api/projects/:id/secrets/:name` | `{ value }`; names are ENV_VAR style, values up to 8 KB, encrypted at rest |
+| DELETE | `/api/projects/:id/secrets/:name` | Owner or admin |
+
+Values are injected as environment variables into agent commands, the terminal and the preview dev server, and masked as `***` in command output, terminal output, preview logs, artifacts and tool output.
+
 ## Integrations
 
 | Method | Path | Notes |

@@ -52,6 +52,8 @@ export interface AgentRunOptions {
   githubApiBase?: string
   /** Preview screenshot and console capture (server wiring). */
   capturePreview?: PreviewCaptureHook
+  /** Masks project secret values in tool output before it reaches the model. */
+  redact?: (text: string) => string
 }
 
 export interface RunResult {
@@ -288,7 +290,10 @@ export class AgentRun {
           if (outcome.ok && ['write_file', 'replace_in_file', 'apply_patch', 'delete_file'].includes(call.function.name)) {
             edited = true
           }
-          const output = outcome.output.slice(0, 12_000)
+          const output = (this.options.redact ? this.options.redact(outcome.output) : outcome.output).slice(
+            0,
+            12_000,
+          )
           this.emit({
             type: 'tool_result',
             callId: call.id,

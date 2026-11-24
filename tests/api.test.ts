@@ -718,4 +718,53 @@ describe('artifacts and integrations', () => {
   })
 })
 
+describe('project secrets API', () => {
+  test('stores, lists names only, and deletes a secret', async () => {
+    const client = await new Client().bootstrap()
+    const registered = await client.request('/api/auth/register', {
+      method: 'POST',
+      body: { email: `secrets-${Date.now()}@example.com`, password: 'password1234' },
+    })
+    expect(registered.status).toBe(201)
+
+    const created = await client.request('/api/projects', {
+      method: 'POST',
+      body: { name: 'Secrets project', template: 'empty' },
+    })
+    expect(created.status).toBe(201)
+    const projectId = created.body.project.id as string
+
+    const invalidName = await client.request(`/api/projects/${projectId}/secrets/lower-case`, {
+      method: 'PUT',
+      body: { value: 'nope' },
+    })
+    expect(invalidName.status).toBe(400)
+
+    const saved = await client.request(`/api/projects/${projectId}/secrets/API_TOKEN`, {
+      method: 'PUT',
+      body: { value: 'super-secret-value-1234' },
+    })
+    expect(saved.status).toBe(200)
+    expect(saved.body.secret.name).toBe('API_TOKEN')
+    expect(JSON.stringify(saved.body)).not.toContain('super-secret-value-1234')
+
+    const list = await client.request(`/api/projects/${projectId}/secrets`)
+    expect(list.status).toBe(200)
+    expect(list.body.secrets.map((secret: { name: string }) => secret.name)).toEqual(['API_TOKEN'])
+    expect(JSON.stringify(list.body)).not.toContain('super-secret-value-1234')
+
+    const missing = await client.request(`/api/projects/${projectId}/secrets/NOT_THERE`, {
+      method: 'DELETE',
+    })
+    expect(missing.status).toBe(404)
+
+    const removed = await client.request(`/api/projects/${projectId}/secrets/API_TOKEN`, {
+      method: 'DELETE',
+    })
+    expect(removed.status).toBe(200)
+    const after = await client.request(`/api/projects/${projectId}/secrets`)
+    expect(after.body.secrets).toEqual([])
+  })
+})
+
 void stat

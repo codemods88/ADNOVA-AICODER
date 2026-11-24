@@ -16,6 +16,7 @@ import { Explorer } from '../panels/Explorer'
 import { ChatPanel, type ActivityView, type ApprovalView, type ChatMessageView, type TaskView } from '../panels/ChatPanel'
 import { PreviewPanel } from '../panels/PreviewPanel'
 import { ArtifactsPanel } from '../panels/ArtifactsPanel'
+import { SecretsPanel } from '../panels/SecretsPanel'
 
 interface OpenFile {
   path: string
@@ -25,7 +26,7 @@ interface OpenFile {
 }
 
 type CenterTab = 'editor' | 'preview'
-type BottomTab = 'terminal' | 'output' | 'problems' | 'artifacts'
+type BottomTab = 'terminal' | 'output' | 'problems' | 'artifacts' | 'secrets'
 
 export function WorkspaceScreen({
   me,
@@ -432,6 +433,9 @@ export function WorkspaceScreen({
             <button className={bottomTab === 'artifacts' ? 'active' : ''} onClick={() => setBottomTab('artifacts')} role="tab" aria-selected={bottomTab === 'artifacts'}>
               Artifacts
             </button>
+            <button className={bottomTab === 'secrets' ? 'active' : ''} onClick={() => setBottomTab('secrets')} role="tab" aria-selected={bottomTab === 'secrets'}>
+              Secrets
+            </button>
             <span className="spacer" />
             <button
               className="btn btn-ghost btn-sm"
@@ -447,6 +451,7 @@ export function WorkspaceScreen({
               <TerminalView projectId={project.id} theme={theme} />
             </div>
             {bottomTab === 'artifacts' && <ArtifactsPanel projectId={project.id} notify={notify} />}
+            {bottomTab === 'secrets' && <SecretsPanel projectId={project.id} notify={notify} />}
             {bottomTab === 'output' && (
               <div className="log-view">
                 {outputText || <span className="dim">Agent command output appears here.</span>}

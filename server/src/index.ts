@@ -28,6 +28,7 @@ import {
 } from './preview'
 import { TerminalManager } from './terminal'
 import { capturePage } from './browser'
+import { ProjectSecrets } from './project-secrets'
 import { deleteUserAccount } from './admin'
 import { UsageLedger } from './usage'
 import { createRoutes } from './routes'
@@ -48,13 +49,16 @@ async function main() {
     allowRegistration: config.allowRegistration,
   })
   const secretBox = new SecretBox(process.env.ADNOVA_SECRET_KEY, join(config.dataDir, 'secret.key'))
+  const secrets = new ProjectSecrets(db, secretBox)
+  const projectSecrets = (projectId: string) => secrets.values(projectId)
   const workspaces = new WorkspaceManager(config.dataDir, {
     sandboxMode: config.sandboxMode,
     dockerImage: process.env.ADNOVA_DOCKER_IMAGE,
+    secrets: projectSecrets,
   })
   const git = new GitService(workspaces)
-  const previews = new PreviewManager(workspaces)
-  const terminals = new TerminalManager(workspaces)
+  const previews = new PreviewManager(workspaces, { secrets: projectSecrets })
+  const terminals = new TerminalManager(workspaces, { secrets: projectSecrets })
   const usage = new UsageLedger(db)
   const bus = new EventBus()
 
@@ -258,6 +262,7 @@ async function main() {
     workspaces,
     git,
     previews,
+    secrets,
     terminals,
     usage,
     integrations,
@@ -387,14 +392,15 @@ async function main() {
         const artifact = insertArtifact(db, {
           projectId,
           userId,
-          title: valid.title,
+          title: secrets.redact(projectId, valid.title),
           kind: valid.kind,
-          content: valid.content,
+          content: secrets.redact(projectId, valid.content),
         })
         return { id: artifact.id, title: artifact.title }
       },
       githubToken: userId ? integrations.githubToken(userId) : undefined,
       githubApiBase: config.githubApiBase,
+      redact: (text) => secrets.redact(projectId, text),
       capturePreview: async ({ path, fullPage }) => {
         let state = previews.get(projectId)
         if (!state || state.status !== 'running') state = await previews.start(projectId)

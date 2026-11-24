@@ -927,6 +927,44 @@ export function createRoutes(app: App): Router {
     return json({ ok: true })
   }))
 
+  // ---------- project secrets ----------
+  function assertSecretOwner(user: User, project: ProjectRow): void {
+    if (project.owner_id !== user.id && user.role !== 'admin') {
+      throw new HttpError(403, 'Only the project owner can manage secrets')
+    }
+  }
+
+  router.get('/api/projects/:id/secrets', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    assertSecretOwner(ctx.user, project)
+    return json({ secrets: app.secrets.list(project.id) })
+  }))
+
+  router.put('/api/projects/:id/secrets/:name', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    assertSecretOwner(ctx.user, project)
+    const body = await ctx.body<{ value?: unknown }>()
+    try {
+      const secret = app.secrets.set(project.id, ctx.params.name, String(body.value ?? ''))
+      app.activity(project.id, ctx.user.id, 'secret.updated', secret.name)
+      app.audit(ctx.user.id, 'project.secret_updated', project.id, { name: secret.name }, ctx.ip)
+      return json({ secret })
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : 'Could not store the secret')
+    }
+  }))
+
+  router.delete('/api/projects/:id/secrets/:name', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    assertSecretOwner(ctx.user, project)
+    if (!app.secrets.remove(project.id, ctx.params.name)) {
+      throw new HttpError(404, 'Secret not found')
+    }
+    app.activity(project.id, ctx.user.id, 'secret.deleted', ctx.params.name)
+    app.audit(ctx.user.id, 'project.secret_deleted', project.id, { name: ctx.params.name }, ctx.ip)
+    return json({ ok: true })
+  }))
+
   // ---------- usage ----------
   router.get('/api/usage', auth(async (ctx) => {
     return json({

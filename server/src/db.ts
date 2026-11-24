@@ -65,6 +65,21 @@ export interface Migration {
  */
 const MIGRATIONS: Migration[] = [
   { version: 1, name: 'baseline schema', up: (db) => db.exec(SCHEMA) },
+  {
+    version: 2,
+    name: 'per-project secrets',
+    up: (db) =>
+      db.exec(`
+CREATE TABLE IF NOT EXISTS project_secrets (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  value_enc TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, name)
+);
+`),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version
