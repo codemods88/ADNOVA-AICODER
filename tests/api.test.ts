@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Db } from '../server/src/db'
 
 /**
  * End-to-end API test: starts the real server (real SQLite, real workspaces,
@@ -369,6 +370,82 @@ describe('projects, files and git', () => {
     expect(usage.body.spendLimitUsd).toBe(0)
     expect(usage.body.summary.totalTokens).toBeGreaterThanOrEqual(0)
   })
+})
+
+describe('plan limits', () => {
+  test('enforces allowed models and the daily token limit per account', async () => {
+    // Second connection to the server's SQLite file; plan rows are read per run.
+    const db = new Db(join(dataDir, 'adnova.db'))
+    const original = db.get<{ daily_token_limit: number; allowed_models_json: string }>(
+      "SELECT daily_token_limit, allowed_models_json FROM plans WHERE id = 'free'",
+    )!
+
+    const client = await new Client().bootstrap()
+    const registered = await client.request('/api/auth/register', {
+      method: 'POST',
+      body: { email: 'quota-one@example.com', password: 'password1234' },
+    })
+    expect(registered.status).toBe(201)
+    const userId = registered.body.user.id as string
+    const project = await client.request('/api/projects', { method: 'POST', body: { name: 'Quota' } })
+    const projectId = project.body.project.id as string
+
+    try {
+      db.run("UPDATE plans SET allowed_models_json = ? WHERE id = 'free'", JSON.stringify(['mock:*']))
+      const models = await client.request('/api/models')
+      expect(models.body.models.map((model: { id: string }) => model.id)).toEqual(['mock:mock-coder'])
+
+      const blocked = await client.request(`/api/projects/${projectId}/chat`, {
+        method: 'POST',
+        body: { message: 'use a paid model', model: 'openai:gpt-4o-mini' },
+      })
+      expect(blocked.status).toBe(403)
+      expect(String(blocked.body.error)).toContain('does not include the model')
+
+      const allowed = await client.request(`/api/projects/${projectId}/chat`, {
+        method: 'POST',
+        body: { message: 'say hi', model: 'mock:mock-coder' },
+      })
+      expect(allowed.status).toBe(202)
+
+      db.run("UPDATE plans SET daily_token_limit = 100 WHERE id = 'free'")
+      db.run(
+        `INSERT INTO usage_events (user_id, model_id, provider_id, prompt_tokens, completion_tokens, cost_usd, at)
+         VALUES (?, 'mock:mock-coder', 'mock', 60, 60, 0, ?)`,
+        userId,
+        Date.now(),
+      )
+      const limited = await client.request(`/api/projects/${projectId}/chat`, {
+        method: 'POST',
+        body: { message: 'again', model: 'mock:mock-coder' },
+      })
+      expect(limited.status).toBe(429)
+      expect(String(limited.body.error)).toContain('Daily token limit')
+
+      // The budget is per account: another user is not affected.
+      const other = await new Client().bootstrap()
+      await other.request('/api/auth/register', {
+        method: 'POST',
+        body: { email: 'quota-two@example.com', password: 'password1234' },
+      })
+      const otherProject = await other.request('/api/projects', {
+        method: 'POST',
+        body: { name: 'Other quota' },
+      })
+      const otherRun = await other.request(`/api/projects/${otherProject.body.project.id}/chat`, {
+        method: 'POST',
+        body: { message: 'say hi', model: 'mock:mock-coder' },
+      })
+      expect(otherRun.status).toBe(202)
+    } finally {
+      db.run(
+        "UPDATE plans SET daily_token_limit = ?, allowed_models_json = ? WHERE id = 'free'",
+        original.daily_token_limit,
+        original.allowed_models_json,
+      )
+      db.close()
+    }
+  }, 20_000)
 })
 
 describe('administration', () => {

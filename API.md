@@ -84,7 +84,7 @@ requires interactive approval and a configured remote.
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/api/projects/:id/messages?conversationId=` | Transcript and recent runs |
-| POST | `/api/projects/:id/chat` | `{ message, model?, conversationId?, context? }` → 202 `{ runId, conversationId }` |
+| POST | `/api/projects/:id/chat` | `{ message, model?, conversationId?, context? }` → 202 `{ runId, conversationId }`. 403 when the plan excludes the model, 429 when the account's daily token budget is spent |
 | GET | `/api/runs/:id` | Run status, subtasks, usage, full event history |
 | GET | `/api/runs/:id/events` | `text/event-stream`, replays history then streams live |
 | POST | `/api/runs/:id/cancel` | Aborts the run |

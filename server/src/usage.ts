@@ -13,9 +13,27 @@ export interface UsageSummary {
   tokensToday: number
 }
 
+export interface PlanLimits {
+  planId: string
+  dailyTokenLimit: number
+  /** Model ids or "provider:*" entries; empty means no restriction. */
+  allowedModels: string[]
+}
+
+const FALLBACK_PLAN: PlanLimits = { planId: 'free', dailyTokenLimit: 200_000, allowedModels: [] }
+
+/** True when a plan allows the model (exact id, "provider:*" or "*"). */
+export function modelAllowed(allowedModels: string[], modelId: string): boolean {
+  if (!allowedModels.length) return true
+  const provider = modelId.includes(':') ? modelId.split(':')[0]! : modelId
+  return allowedModels.some(
+    (entry) => entry === '*' || entry === modelId || entry === `${provider}:*`,
+  )
+}
+
 /**
- * Records token usage per user/project/run and exposes the global spend figure
- * the gateway uses to enforce the spending limit.
+ * Records token usage per user/project/run, exposes the global spend figure the
+ * gateway uses, and answers per-plan questions (daily tokens, allowed models).
  */
 export class UsageLedger {
   private totalCostUsd: number
@@ -105,12 +123,76 @@ export class UsageLedger {
   }
 
   dailyLimitFor(userId: string): number {
-    const row = this.db.get<{ daily_token_limit: number }>(
-      `SELECT p.daily_token_limit FROM subscriptions s JOIN plans p ON p.id = s.plan_id
-       WHERE s.user_id = ? AND s.status = 'active' LIMIT 1`,
+    return this.planFor(userId).dailyTokenLimit
+  }
+
+  /** Active subscription first, then the user's own plan column, then defaults. */
+  planFor(userId: string): PlanLimits {
+    const columns = 'p.id, p.daily_token_limit, p.allowed_models_json'
+    const row =
+      this.db.get<{ id: string; daily_token_limit: number; allowed_models_json: string }>(
+        `SELECT ${columns} FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+         WHERE s.user_id = ? AND s.status = 'active'
+         ORDER BY s.started_at DESC LIMIT 1`,
+        userId,
+      ) ??
+      this.db.get<{ id: string; daily_token_limit: number; allowed_models_json: string }>(
+        `SELECT ${columns} FROM users u JOIN plans p ON p.id = u.plan WHERE u.id = ?`,
+        userId,
+      )
+    if (!row) return { ...FALLBACK_PLAN, allowedModels: [] }
+    let allowedModels: string[] = []
+    try {
+      const parsed: unknown = JSON.parse(row.allowed_models_json)
+      if (Array.isArray(parsed)) {
+        allowedModels = parsed.filter((entry): entry is string => typeof entry === 'string')
+      }
+    } catch {
+      /* malformed plan data means no model restriction */
+    }
+    return {
+      planId: row.id,
+      dailyTokenLimit: Number(row.daily_token_limit),
+      allowedModels,
+    }
+  }
+
+  tokensTodayFor(userId: string): number {
+    const todayStart = new Date()
+    todayStart.setHours(0, 0, 0, 0)
+    const row = this.db.get<{ tokens: number | null }>(
+      `SELECT SUM(prompt_tokens + completion_tokens) AS tokens
+         FROM usage_events WHERE user_id = ? AND at >= ?`,
       userId,
+      todayStart.getTime(),
     )
-    return Number(row?.daily_token_limit ?? 200_000)
+    return Number(row?.tokens ?? 0)
+  }
+
+  /**
+   * Per-user gate for starting a run: the plan's model list and its daily token
+   * budget. Checking at start bounds any single run's overshoot, not usage mid-run.
+   */
+  checkRunQuota(
+    userId: string,
+    modelId?: string,
+  ): { ok: true } | { ok: false; status: number; reason: string } {
+    const plan = this.planFor(userId)
+    if (modelId && !modelAllowed(plan.allowedModels, modelId)) {
+      return {
+        ok: false,
+        status: 403,
+        reason: `Your ${plan.planId} plan does not include the model ${modelId}.`,
+      }
+    }
+    if (plan.dailyTokenLimit > 0 && this.tokensTodayFor(userId) >= plan.dailyTokenLimit) {
+      return {
+        ok: false,
+        status: 429,
+        reason: `Daily token limit reached for the ${plan.planId} plan (${plan.dailyTokenLimit} tokens); it resets at midnight.`,
+      }
+    }
+    return { ok: true }
   }
 
   adminOverview(): {

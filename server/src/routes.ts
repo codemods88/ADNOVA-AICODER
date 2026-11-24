@@ -16,6 +16,7 @@ import {
 } from './http'
 import { listTemplates } from './workspace'
 import { assertNotLastAdmin } from './admin'
+import { modelAllowed } from './usage'
 import type { AgentEvent } from '@adnova/core'
 
 interface AuthedCtx extends RequestContext {
@@ -166,13 +167,18 @@ export function createRoutes(app: App): Router {
    * Models annotated for the client: a paid model is usable when its provider
    * has a key attached or a spending limit is configured.
    */
-  function modelViews() {
+  function modelViews(userId?: string) {
     const keyed = new Set(app.providerViews().filter((p) => p.hasKey).map((p) => p.id))
     const budgeted = app.config.spendLimitUsd > 0
-    return app.getGateway().listModels().map((model) => ({
-      ...model,
-      available: model.local || budgeted || keyed.has(model.providerId),
-    }))
+    const allowed = userId ? app.usage.planFor(userId).allowedModels : []
+    return app
+      .getGateway()
+      .listModels()
+      .filter((model) => modelAllowed(allowed, model.id))
+      .map((model) => ({
+        ...model,
+        available: model.local || budgeted || keyed.has(model.providerId),
+      }))
   }
 
   /**
@@ -195,7 +201,7 @@ export function createRoutes(app: App): Router {
       spentUsd: app.usage.spentUsd,
       registrationOpen: app.auth.registrationOpen,
       adsEnabled: app.config.adsEnabled,
-      models: modelViews(),
+      models: modelViews(ctx.user.id),
       templates: listTemplates(),
     })
   }))
@@ -573,6 +579,9 @@ export function createRoutes(app: App): Router {
       throw new HttpError(429, 'This instance is at its concurrent agent limit; try again shortly')
     }
 
+    const quota = app.usage.checkRunQuota(ctx.user.id, body.model ?? app.getGateway().defaultModel)
+    if (!quota.ok) throw new HttpError(quota.status, quota.reason)
+
     const now = Date.now()
     let conversationId = body.conversationId
     if (conversationId) {
@@ -748,7 +757,7 @@ export function createRoutes(app: App): Router {
   router.get('/api/models', auth(async (ctx) => {
     const gateway = app.getGateway()
     return json({
-      models: modelViews(),
+      models: modelViews(ctx.user.id),
       defaultModel: gateway.defaultModel,
       spendLimitUsd: app.config.spendLimitUsd,
       spentUsd: app.usage.spentUsd,
