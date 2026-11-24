@@ -94,8 +94,9 @@ that remain.
 4. **No built-in TLS.** Terminate TLS at a reverse proxy and set `ADNOVA_PUBLIC_URL` to https.
 5. **Agent output is untrusted.** A model can propose harmful edits; approvals and policy checks
    reduce but do not eliminate this. Review diffs before committing or pushing.
-6. **Preview proxying does not forward WebSocket upgrades**, so HMR inside the preview is
-   unavailable; the UI refreshes explicitly.
+6. **Preview proxying forwards WebSocket upgrades** to the project's own dev server so framework
+   HMR works inside the preview. Only authenticated project members (or administrators) can open
+   the socket, and it reaches the loopback dev port only.
 7. **Rate limiting is in-process** and resets on restart; a shared store is needed for
    multi-node deployments.
 8. **No third-party penetration test.** A review against the OWASP Top 10 was performed during

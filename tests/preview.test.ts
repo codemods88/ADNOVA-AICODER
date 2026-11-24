@@ -2,7 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { detectPortFromLine, rewriteAbsoluteUrls, stripAnsi } from '../server/src/preview'
+import {
+  detectPortFromLine,
+  injectWebSocketShim,
+  rewriteAbsoluteUrls,
+  stripAnsi,
+} from '../server/src/preview'
 
 /**
  * Exercises the dev-server preview path (not the static one): a project whose
@@ -151,6 +156,11 @@ describe('port detection from dev-server output', () => {
     expect(outJs).toContain(`import "${prefix}src/App.jsx"`)
     expect(outJs).toContain(`from "${prefix}lib/x.js"`)
     expect(outJs).toContain(`import("${prefix}lazy.js")`)
+    // HTML pages carry the shim that keeps HMR sockets inside the preview.
+    const shimmed = injectWebSocketShim('<html><head></head><body>x</body></html>', prefix)
+    expect(shimmed).toContain('window.WebSocket=W')
+    expect(shimmed).toContain(JSON.stringify(prefix.replace(/\/$/, '')))
+    expect(shimmed.indexOf('<script>')).toBeLessThan(shimmed.indexOf('</head>'))
   })
 
   test('ignores ANSI colour codes that split the URL', () => {
@@ -289,5 +299,77 @@ createServer((req, res) => {
     expect(String(started.body.preview.error)).toContain('exited')
     // A crashed script must fail fast, not wait out the 45 s readiness timeout.
     expect(elapsed).toBeLessThan(15_000)
+  }, 60_000)
+
+  test('forwards a WebSocket upgrade to the preview dev server', async () => {
+    const client = await new Client().bootstrap()
+    await client.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'preview@example.com', password: 'password1234' },
+    })
+    const projectId = await newProject(client, 'HMR dev server')
+    await writeFile(
+      client,
+      projectId,
+      'package.json',
+      JSON.stringify({ name: 'hmr-app', scripts: { dev: 'bun hmr.js' } }, null, 2),
+    )
+    await writeFile(
+      client,
+      projectId,
+      'hmr.js',
+      `const port = Number(process.env.PORT)
+const server = Bun.serve({
+  port,
+  hostname: '127.0.0.1',
+  fetch(req, srv) {
+    if (srv.upgrade(req)) return
+    return new Response('<html><head></head><body><div id="app">hmr</div></body></html>', {
+      headers: { 'content-type': 'text/html' },
+    })
+  },
+  websocket: {
+    message(ws, message) {
+      ws.send('hmr:' + message)
+    },
+  },
+})
+console.log('listening on http://127.0.0.1:' + server.port)
+`,
+    )
+
+    const started = await client.request(`/api/projects/${projectId}/preview/start`, { method: 'POST' })
+    expect(started.body.preview.status).toBe('running')
+
+    // The proxied page teaches HMR clients to keep their socket in the preview.
+    const page = await client.request(`/api/projects/${projectId}/preview/`)
+    expect(page.text).toContain('window.WebSocket=W')
+    expect(page.text).toContain(`/api/projects/${projectId}/preview`)
+
+    const tokenResponse = await client.request('/api/auth/tokens', {
+      method: 'POST',
+      body: { name: 'hmr test' },
+    })
+    expect(tokenResponse.status).toBe(201)
+
+    const socket = new WebSocket(
+      `ws://127.0.0.1:${PORT}/api/projects/${projectId}/preview/hmr?token=${encodeURIComponent(tokenResponse.body.token)}`,
+    )
+    const reply = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('no reply from the dev server socket')), 10_000)
+      socket.addEventListener('open', () => socket.send('ping'))
+      socket.addEventListener('message', (event) => {
+        clearTimeout(timer)
+        resolve(String(event.data))
+      })
+      socket.addEventListener('error', () => {
+        clearTimeout(timer)
+        reject(new Error('websocket error before a reply arrived'))
+      })
+    })
+    expect(reply).toBe('hmr:ping')
+    socket.close()
+
+    await client.request(`/api/projects/${projectId}/preview/stop`, { method: 'POST' })
   }, 60_000)
 })

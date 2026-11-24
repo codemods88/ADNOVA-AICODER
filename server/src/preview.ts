@@ -1,3 +1,4 @@
+import type { ServerWebSocket } from 'bun'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -190,6 +191,13 @@ export class PreviewManager {
     return this.start(projectId)
   }
 
+  /** WebSocket target for a preview upgrade, or null when the preview is down. */
+  upstreamSocketUrl(projectId: string, path: string, search = ''): string | null {
+    const state = this.sessions.get(projectId)
+    if (!state || state.status !== 'running') return null
+    return `ws://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}${search}`
+  }
+
   async proxy(projectId: string, path: string, req: Request): Promise<Response> {
     const state = this.sessions.get(projectId)
     if (!state || state.status !== 'running') {
@@ -237,10 +245,11 @@ export class PreviewManager {
       if (textish && req.method !== 'HEAD') {
         const body = await upstream.text()
         const prefix = `/api/projects/${projectId}/preview/`
-        return new Response(rewriteAbsoluteUrls(body, prefix), {
-          status: upstream.status,
-          headers: outHeaders,
-        })
+        const rewritten = rewriteAbsoluteUrls(body, prefix)
+        return new Response(
+          contentType.includes('text/html') ? injectWebSocketShim(rewritten, prefix) : rewritten,
+          { status: upstream.status, headers: outHeaders },
+        )
       }
       return new Response(upstream.body, { status: upstream.status, headers: outHeaders })
     } catch (err) {
@@ -249,6 +258,91 @@ export class PreviewManager {
         { status: 502 },
       )
     }
+  }
+}
+
+/**
+ * HMR clients open their socket at the dev-server root (Vite: "/", Next:
+ * "/_next/webpack-hmr"). Inside the preview iframe that would reach the
+ * application origin, where no preview lives, so same-origin sockets are
+ * re-pointed at the preview prefix before they connect. The server then
+ * forwards the upgrade to the dev server.
+ */
+export function injectWebSocketShim(html: string, prefix: string): string {
+  const base = prefix.replace(/\/$/, '')
+  const script =
+    `<script>(function(){var p=${JSON.stringify(base)},N=window.WebSocket;` +
+    `function W(u,o){try{var x=new URL(u,location.href);` +
+    `if(x.host===location.host&&x.pathname.indexOf(p)!==0){u=x.protocol+"//"+x.host+p+x.pathname+x.search}}catch(e){}` +
+    `return o===undefined?new N(u):new N(u,o)}` +
+    `W.prototype=N.prototype;W.CONNECTING=N.CONNECTING;W.OPEN=N.OPEN;W.CLOSING=N.CLOSING;W.CLOSED=N.CLOSED;` +
+    `window.WebSocket=W})();</script>`
+  return html.includes('</head>') ? html.replace('</head>', `${script}</head>`) : script + html
+}
+
+interface PreviewBridge {
+  upstream: WebSocket
+  open: boolean
+  queue: Array<string | Uint8Array>
+}
+
+const bridges = new WeakMap<object, PreviewBridge>()
+
+/** Connects a browser socket to the dev server and relays frames both ways. */
+export function attachPreviewUpstream(ws: ServerWebSocket<unknown>, url: string): void {
+  const bridge: PreviewBridge = { upstream: new WebSocket(url), open: false, queue: [] }
+  bridges.set(ws, bridge)
+  bridge.upstream.addEventListener('open', () => {
+    bridge.open = true
+    for (const queued of bridge.queue.splice(0)) {
+      try {
+        bridge.upstream.send(queued)
+      } catch {
+        /* upstream closed */
+      }
+    }
+  })
+  bridge.upstream.addEventListener('message', (event) => {
+    try {
+      ws.send(event.data as string | Uint8Array)
+    } catch {
+      bridge.upstream.close()
+    }
+  })
+  const drop = () => {
+    bridges.delete(ws)
+    try {
+      ws.close()
+    } catch {
+      /* already closed */
+    }
+  }
+  bridge.upstream.addEventListener('close', drop)
+  bridge.upstream.addEventListener('error', drop)
+}
+
+export function forwardPreviewMessage(ws: ServerWebSocket<unknown>, message: string | Uint8Array): void {
+  const bridge = bridges.get(ws)
+  if (!bridge) return
+  if (!bridge.open) {
+    bridge.queue.push(message)
+    return
+  }
+  try {
+    bridge.upstream.send(message)
+  } catch {
+    /* upstream closed */
+  }
+}
+
+export function closePreviewUpstream(ws: ServerWebSocket<unknown>): void {
+  const bridge = bridges.get(ws)
+  if (!bridge) return
+  bridges.delete(ws)
+  try {
+    bridge.upstream.close()
+  } catch {
+    /* already closed */
   }
 }
 

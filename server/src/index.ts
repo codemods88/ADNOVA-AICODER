@@ -19,7 +19,12 @@ import { AuthService, parseCookies, SESSION_COOKIE } from './auth'
 import { scrubEnv } from '@adnova/core'
 import { WorkspaceManager } from './workspace'
 import { GitService } from './git'
-import { PreviewManager } from './preview'
+import {
+  PreviewManager,
+  attachPreviewUpstream,
+  closePreviewUpstream,
+  forwardPreviewMessage,
+} from './preview'
 import { TerminalManager } from './terminal'
 import { UsageLedger } from './usage'
 import { createRoutes } from './routes'
@@ -382,7 +387,7 @@ async function main() {
 
   const router = createRoutes(app)
 
-  const server = Bun.serve<TerminalSocketData>({
+  const server = Bun.serve<SocketData>({
     port: config.port,
     hostname: config.host,
     maxRequestBodySize: 12 * 1024 * 1024,
@@ -412,6 +417,28 @@ async function main() {
         return upgraded ? undefined : new Response('Upgrade failed', { status: 400 })
       }
 
+      // Dev-server HMR: forward the upgrade to the preview's loopback port.
+      const previewSocket = url.pathname.match(/^\/api\/projects\/([^/]+)\/preview(\/.*)?$/)
+      if (previewSocket && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+        const authResult = authenticateWs(app, request)
+        if (!authResult) return new Response('Unauthorized', { status: 401 })
+        const projectId = decodeURIComponent(previewSocket[1]!)
+        const project = db.get<{ owner_id: string }>('SELECT owner_id FROM projects WHERE id = ?', projectId)
+        if (!project) return new Response('Project not found', { status: 404 })
+        const member = db.get<{ user_id: string }>(
+          'SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?',
+          projectId,
+          authResult.userId,
+        )
+        if (project.owner_id !== authResult.userId && authResult.role !== 'admin' && !member) {
+          return new Response('Forbidden', { status: 403 })
+        }
+        const upstreamUrl = previews.upstreamSocketUrl(projectId, previewSocket[2] ?? '/', url.search)
+        if (!upstreamUrl) return new Response('Preview is not running', { status: 409 })
+        const upgraded = srv.upgrade(request, { data: { projectId, upstreamUrl } })
+        return upgraded ? undefined : new Response('Upgrade failed', { status: 400 })
+      }
+
       if (url.pathname.startsWith('/api/')) {
         const match = router.match(request.method, url.pathname)
         if (!match) {
@@ -438,6 +465,10 @@ async function main() {
     },
     websocket: {
       open(ws) {
+        if ('upstreamUrl' in ws.data) {
+          attachPreviewUpstream(ws, ws.data.upstreamUrl)
+          return
+        }
         terminals.open(
           ws.data.socketId,
           ws.data.projectId,
@@ -458,6 +489,10 @@ async function main() {
         )
       },
       message(ws, message) {
+        if ('upstreamUrl' in ws.data) {
+          forwardPreviewMessage(ws, typeof message === 'string' ? message : new Uint8Array(message))
+          return
+        }
         let payload: { type?: string; data?: string } | null = null
         try {
           payload = JSON.parse(typeof message === 'string' ? message : new TextDecoder().decode(message))
@@ -470,6 +505,10 @@ async function main() {
         if (payload?.type === 'close') terminals.close(ws.data.socketId)
       },
       close(ws) {
+        if ('upstreamUrl' in ws.data) {
+          closePreviewUpstream(ws)
+          return
+        }
         terminals.close(ws.data.socketId)
       },
     },
@@ -510,6 +549,14 @@ interface TerminalSocketData {
   projectId: string
   userId: string
 }
+
+/** A browser HMR socket bridged to the project's dev server. */
+interface PreviewSocketData {
+  projectId: string
+  upstreamUrl: string
+}
+
+type SocketData = TerminalSocketData | PreviewSocketData
 
 function authenticateWs(app: App, request: Request): { userId: string; role: string } | null {
   const url = new URL(request.url)

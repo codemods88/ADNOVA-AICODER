@@ -124,8 +124,9 @@ menus on Windows/macOS, and any interaction beyond registration, dashboard load 
 
 - The deterministic provider echoes the prompt (including injected project context) as its answer.
   It exists for tests/demos and performs no inference; use a real model for evaluation.
-- Preview proxy does not forward WebSocket upgrades, so framework HMR does not work inside the
-  preview; refresh is manual. Query strings are forwarded, but HTML/JS bodies are rewritten to keep
+- Preview proxy forwards WebSocket upgrades and injects an HMR shim into proxied HTML, verified by
+  a test that upgrades through the proxy to a WebSocket echo dev server. Live Vite/Next HMR was not
+  exercised in a browser here. Query strings are forwarded, but HTML/JS bodies are rewritten to keep
   root-absolute asset URLs inside the proxy, which can alter source maps used by devtools.
 - Run pause takes effect between model steps, not mid-stream.
 - Agent cancellation kills the model stream but a child process that ignores SIGTERM may outlive

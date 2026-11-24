@@ -114,8 +114,9 @@ queue, which is also listed as incomplete.
 manager) or static files (served by an in-process Bun server). It allocates a free loopback port,
 starts the process with `PORT`/`HOST` set, waits for an HTTP response, and stores logs for the UI.
 The client iframe points at `/api/projects/:id/preview/`, which the authenticated server proxies
-to `127.0.0.1:<port>`; the port itself is never published. WebSocket HMR through the proxy is not
-implemented, so the panel offers an explicit refresh.
+to `127.0.0.1:<port>`; the port itself is never published. WebSocket upgrades on that path are
+forwarded to the same loopback port, and proxied HTML carries a small shim that re-points
+dev-server HMR sockets at the preview prefix, so Vite and Next hot reload inside the iframe.
 
 ## 8. Desktop and web sharing
 
