@@ -17,6 +17,7 @@ import {
 import { listTemplates } from './workspace'
 import { assertNotLastAdmin } from './admin'
 import { modelAllowed } from './usage'
+import { insertArtifact, validateArtifact } from './artifacts'
 import { buildProvider, type AgentEvent } from '@adnova/core'
 
 interface AuthedCtx extends RequestContext {
@@ -854,7 +855,7 @@ export function createRoutes(app: App): Router {
     return json({ artifacts })
   }))
 
-  router.get('/api/artifacts/:id', auth(async (ctx) => {
+  function loadArtifact(ctx: AuthedCtx, ownerOnly = false) {
     const row = app.db.get<{
       id: string
       project_id: string
@@ -868,49 +869,35 @@ export function createRoutes(app: App): Router {
       ctx.params.id,
     )
     if (!row) throw new HttpError(404, 'Artifact not found')
-    loadProject(app, ctx.user, row.project_id)
-    return json({ artifact: row })
-  }))
+    const project = loadProject(app, ctx.user, row.project_id)
+    if (ownerOnly && project.owner_id !== ctx.user.id && ctx.user.role !== 'admin') {
+      throw new HttpError(403, 'Only the project owner can delete artifacts')
+    }
+    return { artifact: row, project }
+  }
+
+  router.get('/api/artifacts/:id', auth(async (ctx) => json({ artifact: loadArtifact(ctx).artifact })))
 
   router.post('/api/projects/:id/artifacts', mutating(async (ctx) => {
     const project = loadProject(app, ctx.user, ctx.params.id)
     const body = await ctx.body<{ title?: string; kind?: string; content?: string }>()
-    const title = String(body.title ?? '').trim().slice(0, 120)
-    const kind = body.kind === 'table' ? 'table' : 'doc'
-    const content = String(body.content ?? '')
-    if (!title) throw new HttpError(400, 'title is required')
-    if (!content.trim()) throw new HttpError(400, 'content is required')
-    if (content.length > 200_000) throw new HttpError(413, 'Artifact content is limited to 200 KB')
-    const id = `art_${randomUUID().replace(/-/g, '').slice(0, 12)}`
-    const now = Date.now()
-    app.db.run(
-      `INSERT INTO artifacts (id, project_id, user_id, title, kind, content, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      project.id,
-      ctx.user.id,
-      title,
-      kind,
-      content,
-      now,
-      now,
-    )
-    app.activity(project.id, ctx.user.id, 'artifact.created', title)
-    return json({ artifact: { id, title, kind, created_at: now, updated_at: now, content } }, { status: 201 })
+    const valid = validateArtifact(body)
+    if (!valid.ok) throw new HttpError(valid.status, valid.error)
+    const artifact = insertArtifact(app.db, {
+      projectId: project.id,
+      userId: ctx.user.id,
+      title: valid.title,
+      kind: valid.kind,
+      content: valid.content,
+    })
+    app.activity(project.id, ctx.user.id, 'artifact.created', artifact.title)
+    return json({ artifact }, { status: 201 })
   }))
 
   router.delete('/api/artifacts/:id', mutating(async (ctx) => {
-    const row = app.db.get<{ id: string; project_id: string; title: string }>(
-      'SELECT id, project_id, title FROM artifacts WHERE id = ?',
-      ctx.params.id,
-    )
-    if (!row) throw new HttpError(404, 'Artifact not found')
-    const project = loadProject(app, ctx.user, row.project_id)
-    if (project.owner_id !== ctx.user.id && ctx.user.role !== 'admin') {
-      throw new HttpError(403, 'Only the project owner can delete artifacts')
-    }
-    app.db.run('DELETE FROM artifacts WHERE id = ?', row.id)
-    app.activity(project.id, ctx.user.id, 'artifact.deleted', row.title)
+    const { artifact, project } = loadArtifact(ctx, true)
+    app.db.run('DELETE FROM artifacts WHERE id = ?', artifact.id)
+    app.activity(project.id, ctx.user.id, 'artifact.deleted', artifact.title)
     return json({ ok: true })
   }))
 

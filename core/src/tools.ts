@@ -604,11 +604,10 @@ async function githubTool(
   }
   const repo = stringArg(args, 'repo').trim()
   if (!GITHUB_REPO.test(repo)) return { ok: false, output: 'repo must look like "owner/name"' }
-  const action = stringArg(args, 'action') || 'list_issues'
+  const action = stringArg(args, 'action')
   const base = (host.githubApiBase ?? 'https://api.github.com').replace(/\/+$/, '')
-  const state = ['open', 'closed', 'all'].includes(stringArg(args, 'state'))
-    ? stringArg(args, 'state')
-    : 'open'
+  const requestedState = stringArg(args, 'state')
+  const state = ['open', 'closed', 'all'].includes(requestedState) ? requestedState : 'open'
   const headers: Record<string, string> = {
     accept: 'application/vnd.github+json',
     authorization: `Bearer ${host.githubToken}`,

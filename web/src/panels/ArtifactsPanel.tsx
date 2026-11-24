@@ -35,15 +35,27 @@ function renderMarkdown(source: string): string {
     .join('')
 }
 
+/** Splits one CSV/TSV row, keeping separators that sit inside quotes. */
+function splitRow(line: string, separator: string): string[] {
+  const cells: string[] = []
+  let value = ''
+  let quoted = false
+  for (const char of line) {
+    if (char === '"') quoted = !quoted
+    else if (char === separator && !quoted) {
+      cells.push(value.trim())
+      value = ''
+    } else value += char
+  }
+  cells.push(value.trim())
+  return cells
+}
+
 function TableView({ content }: { content: string }) {
   const lines = content.trim().split('\n').filter(Boolean).slice(0, 200)
   if (!lines.length) return <p className="dim">This table is empty.</p>
   const separator = lines[0].includes('\t') ? '\t' : ','
-  const rows = lines.map((line) =>
-    line
-      .split(separator)
-      .map((cell) => cell.trim().replace(/^"(.*)"$/, '$1')),
-  )
+  const rows = lines.map((line) => splitRow(line, separator))
   const [header, ...body] = rows
   return (
     <table className="table artifact-table">
@@ -69,43 +81,46 @@ export function ArtifactsPanel({
   notify: (message: string, kind?: 'ok' | 'err') => void
 }) {
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selected, setSelected] = useState<Artifact | null>(null)
   const [loading, setLoading] = useState(true)
-
-  const open = useCallback(
-    async (id: string) => {
-      try {
-        const data = await api<{ artifact: Artifact }>(`/api/artifacts/${id}`)
-        setSelected(data.artifact)
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Could not open the artifact', 'err')
-      }
-    },
-    [notify],
-  )
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
       const data = await api<{ artifacts: ArtifactSummary[] }>(`/api/projects/${projectId}/artifacts`)
       setArtifacts(data.artifacts)
-      setSelected((current) => {
-        const keep = current && data.artifacts.find((item) => item.id === current.id)
-        if (keep) return current
-        const first = data.artifacts[0]
-        if (first) void open(first.id)
-        return null
-      })
+      setSelectedId((current) =>
+        data.artifacts.some((item) => item.id === current) ? current : (data.artifacts[0]?.id ?? null),
+      )
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not load artifacts', 'err')
     } finally {
       setLoading(false)
     }
-  }, [notify, open, projectId])
+  }, [notify, projectId])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    if (!selectedId) {
+      setSelected(null)
+      return
+    }
+    let cancelled = false
+    api<{ artifact: Artifact }>(`/api/artifacts/${selectedId}`)
+      .then((data) => {
+        if (!cancelled) setSelected(data.artifact)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) notify(err instanceof Error ? err.message : 'Could not open the artifact', 'err')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId, notify])
 
   const remove = async (artifact: { id: string; title: string }) => {
     if (!window.confirm(`Delete the artifact "${artifact.title}"? This cannot be undone.`)) return
@@ -145,8 +160,8 @@ export function ArtifactsPanel({
         {artifacts.map((artifact) => (
           <button
             key={artifact.id}
-            className={`artifact-item ${selected?.id === artifact.id ? 'active' : ''}`}
-            onClick={() => void open(artifact.id)}
+            className={`artifact-item ${selectedId === artifact.id ? 'active' : ''}`}
+            onClick={() => setSelectedId(artifact.id)}
           >
             <span className="artifact-title">{artifact.title}</span>
             <span className="hint">

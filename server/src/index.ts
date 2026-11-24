@@ -15,6 +15,7 @@ import {
   type ProviderConfig,
 } from '@adnova/core'
 import { Db } from './db'
+import { insertArtifact, validateArtifact } from './artifacts'
 import { AuthService, parseCookies, SESSION_COOKIE } from './auth'
 import { scrubEnv } from '@adnova/core'
 import { WorkspaceManager } from './workspace'
@@ -210,26 +211,21 @@ async function main() {
       const account = (await response.json()) as { login?: unknown }
       const login = String(account.login ?? '').slice(0, 80)
       if (!login) throw new Error('GitHub did not return an account for that token.')
-      const existing = db.get<{ id: string }>(
-        'SELECT id FROM integrations WHERE user_id = ? AND kind = ?',
-        userId,
-        'github',
-      )
-      const id = existing?.id ?? `int_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
       const now = Date.now()
-      db.run(
+      const row = db.get<{ id: string }>(
         `INSERT INTO integrations (id, user_id, kind, label, account, token_enc, created_at, updated_at)
          VALUES (?, ?, 'github', 'GitHub', ?, ?, ?, ?)
          ON CONFLICT(user_id, kind) DO UPDATE SET account = excluded.account,
-           token_enc = excluded.token_enc, updated_at = excluded.updated_at`,
-        id,
+           token_enc = excluded.token_enc, updated_at = excluded.updated_at
+         RETURNING id`,
+        `int_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
         userId,
         login,
         secretBox.encrypt(token),
         now,
         now,
       )
-      return { id, account: login }
+      return { id: row!.id, account: login }
     },
     disconnect(userId, id) {
       db.run('DELETE FROM integrations WHERE id = ? AND user_id = ?', id, userId)
@@ -385,21 +381,16 @@ async function main() {
     bus,
     runTools: ({ projectId, userId }) => ({
       saveArtifact: async (draft) => {
-        const id = `art_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
-        const now = Date.now()
-        db.run(
-          `INSERT INTO artifacts (id, project_id, user_id, title, kind, content, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          id,
+        const valid = validateArtifact(draft)
+        if (!valid.ok) throw new Error(valid.error)
+        const artifact = insertArtifact(db, {
           projectId,
-          userId ?? null,
-          draft.title,
-          draft.kind,
-          draft.content,
-          now,
-          now,
-        )
-        return { id, title: draft.title }
+          userId,
+          title: valid.title,
+          kind: valid.kind,
+          content: valid.content,
+        })
+        return { id: artifact.id, title: artifact.title }
       },
       githubToken: userId ? integrations.githubToken(userId) : undefined,
       githubApiBase: config.githubApiBase,
