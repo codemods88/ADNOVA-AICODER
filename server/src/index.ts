@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join, normalize } from 'node:path'
 import {
   AgentOrchestrator,
@@ -29,6 +29,7 @@ import {
 import { TerminalManager } from './terminal'
 import { capturePage } from './browser'
 import { ProjectSecrets } from './project-secrets'
+import { ScreenshotStore } from './screenshots'
 import { deleteUserAccount } from './admin'
 import { UsageLedger } from './usage'
 import { createRoutes } from './routes'
@@ -50,6 +51,7 @@ async function main() {
   })
   const secretBox = new SecretBox(process.env.ADNOVA_SECRET_KEY, join(config.dataDir, 'secret.key'))
   const secrets = new ProjectSecrets(db, secretBox)
+  const screenshots = new ScreenshotStore(join(config.dataDir, 'screenshots'))
   const projectSecrets = (projectId: string) => secrets.values(projectId)
   const workspaces = new WorkspaceManager(config.dataDir, {
     sandboxMode: config.sandboxMode,
@@ -263,6 +265,7 @@ async function main() {
     git,
     previews,
     secrets,
+    screenshots,
     terminals,
     usage,
     integrations,
@@ -414,10 +417,7 @@ async function main() {
         }
         const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}`
         const capture = await capturePage(target, { fullPage })
-        const dir = join(config.dataDir, 'screenshots', projectId)
-        await mkdir(dir, { recursive: true, mode: 0o700 })
-        const file = join(dir, `preview-${new Date().toISOString().replace(/[:.]/g, '-')}.png`)
-        await writeFile(file, capture.png)
+        const saved = await screenshots.save(projectId, capture.png)
         return {
           url: capture.metrics.url || target,
           title: capture.metrics.title,
@@ -428,8 +428,9 @@ async function main() {
           text: capture.metrics.text,
           console: capture.console,
           failedRequests: capture.failedRequests,
-          screenshotPath: file,
-          bytes: capture.png.length,
+          screenshotPath: join(config.dataDir, 'screenshots', projectId, saved.name),
+          screenshotUrl: `/api/projects/${projectId}/screenshots/${encodeURIComponent(saved.name)}`,
+          bytes: saved.bytes,
         }
       },
     }),

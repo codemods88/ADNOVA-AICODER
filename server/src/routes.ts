@@ -1012,6 +1012,32 @@ export function createRoutes(app: App): Router {
     }))
   }
 
+  // ---------- preview captures ----------
+  router.get('/api/projects/:id/screenshots', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const captures = await app.screenshots.list(project.id)
+    return json({
+      screenshots: captures.map((capture) => ({
+        ...capture,
+        url: `/api/projects/${project.id}/screenshots/${encodeURIComponent(capture.name)}`,
+      })),
+    })
+  }))
+
+  router.get('/api/projects/:id/screenshots/:name', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const png = await app.screenshots.read(project.id, ctx.params.name)
+    if (!png) throw new HttpError(404, 'Screenshot not found')
+    return new Response(png, {
+      headers: {
+        'content-type': 'image/png',
+        'content-length': String(png.byteLength),
+        'cache-control': 'private, max-age=3600',
+        'x-content-type-options': 'nosniff',
+      },
+    })
+  }))
+
   // ---------- ads ----------
   router.get('/api/ads', auth(async (ctx) => {
     if (!app.config.adsEnabled) return json({ ad: null, enabled: false })

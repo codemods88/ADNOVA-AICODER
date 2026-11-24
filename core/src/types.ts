@@ -111,6 +111,8 @@ export interface PreviewSnapshot {
   viewport: { width: number; height: number }
   document: { width: number; height: number }
   screenshotPath?: string
+  /** In-app URL where the capture can be viewed. */
+  screenshotUrl?: string
   bytes?: number
   console: Array<{ level: 'error' | 'warning' | 'info' | 'debug'; text: string }>
   failedRequests: Array<{ url: string; status?: number; error?: string }>

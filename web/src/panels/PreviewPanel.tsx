@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api } from '../api'
+import { api, relativeTime } from '../api'
 import { EyeIcon, PlayIcon, RefreshIcon, StopIcon } from '../components/Icons'
 
 export interface PreviewState {
@@ -11,6 +11,13 @@ export interface PreviewState {
   logs: string[]
   startedAt: number
   error?: string
+}
+
+interface ScreenshotInfo {
+  name: string
+  bytes: number
+  capturedAt: number
+  url: string
 }
 
 export function PreviewPanel({
@@ -26,6 +33,7 @@ export function PreviewPanel({
   const [busy, setBusy] = useState(false)
   const [nonce, setNonce] = useState(0)
   const [viewport, setViewport] = useState<'fill' | 'tablet' | 'phone'>('fill')
+  const [captures, setCaptures] = useState<ScreenshotInfo[]>([])
 
   useEffect(() => {
     let cancelled = false
@@ -43,6 +51,19 @@ export function PreviewPanel({
     if (preview?.status !== 'running') return
     setNonce((value) => value + 1)
   }, [refreshSignal, preview?.status])
+
+  // Captures the agent made while checking the page; refreshed when a run ends.
+  useEffect(() => {
+    let cancelled = false
+    api<{ screenshots: ScreenshotInfo[] }>(`/api/projects/${projectId}/screenshots`)
+      .then((data) => {
+        if (!cancelled) setCaptures(data.screenshots)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, refreshSignal])
 
   const start = async () => {
     setBusy(true)
@@ -155,6 +176,28 @@ export function PreviewPanel({
           </div>
         )}
       </div>
+
+      {captures[0] && (
+        <div className="preview-capture" aria-label="Latest agent capture">
+          <div className="row-between">
+            <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+              Agent capture · {relativeTime(captures[0].capturedAt)} ·{' '}
+              {Math.max(1, Math.round(captures[0].bytes / 1024))} KB
+            </span>
+            <a
+              className="btn btn-ghost btn-sm"
+              href={captures[0].url}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open full size
+            </a>
+          </div>
+          <a href={captures[0].url} target="_blank" rel="noreferrer" title="Open the full-size capture">
+            <img src={captures[0].url} alt="Latest agent preview capture" />
+          </a>
+        </div>
+      )}
 
       {preview?.logs?.length ? (
         <div className="preview-logs" aria-label="Preview server logs">

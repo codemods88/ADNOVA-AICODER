@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -773,6 +773,59 @@ describe('project secrets API', () => {
     expect(removed.status).toBe(200)
     const after = await client.request(`/api/projects/${projectId}/secrets`)
     expect(after.body.secrets).toEqual([])
+  })
+})
+
+describe('preview captures', () => {
+  test('lists and serves a project’s screenshots and nothing else', async () => {
+    const client = await new Client().bootstrap()
+    const registered = await client.request('/api/auth/register', {
+      method: 'POST',
+      body: { email: `captures-${Date.now()}@example.com`, password: 'password1234' },
+    })
+    expect(registered.status).toBe(201)
+
+    const project = await client.request('/api/projects', {
+      method: 'POST',
+      body: { name: 'Captures', template: 'empty' },
+    })
+    const projectId = project.body.project.id as string
+    const other = await client.request('/api/projects', {
+      method: 'POST',
+      body: { name: 'Other captures', template: 'empty' },
+    })
+    const otherId = other.body.project.id as string
+
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
+    const dir = join(dataDir, 'screenshots', projectId)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'preview-test.png'), png)
+
+    expect((await new Client().request(`/api/projects/${projectId}/screenshots`)).status).toBe(401)
+
+    const list = await client.request(`/api/projects/${projectId}/screenshots`)
+    expect(list.status).toBe(200)
+    expect(list.body.screenshots).toHaveLength(1)
+    expect(list.body.screenshots[0]).toMatchObject({
+      name: 'preview-test.png',
+      bytes: png.length,
+      url: `/api/projects/${projectId}/screenshots/preview-test.png`,
+    })
+
+    const image = await client.request(list.body.screenshots[0].url)
+    expect(image.status).toBe(200)
+    expect(image.headers.get('content-type')).toBe('image/png')
+    expect(image.headers.get('x-content-type-options')).toBe('nosniff')
+
+    // A different project, a missing name and a traversal attempt are all 404.
+    expect(
+      (await client.request(`/api/projects/${otherId}/screenshots/preview-test.png`)).status,
+    ).toBe(404)
+    expect((await client.request(`/api/projects/${projectId}/screenshots/missing.png`)).status).toBe(404)
+    expect(
+      (await client.request(`/api/projects/${projectId}/screenshots/${encodeURIComponent('../../x.png')}`))
+        .status,
+    ).toBe(404)
   })
 })
 

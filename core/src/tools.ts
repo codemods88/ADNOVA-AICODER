@@ -745,6 +745,9 @@ export function formatPreviewSnapshot(snapshot: PreviewSnapshot): string {
     const size = snapshot.bytes ? ` (${Math.round(snapshot.bytes / 1024)} KB)` : ''
     lines.push(`Screenshot saved: ${snapshot.screenshotPath}${size}`)
   }
+  if (snapshot.screenshotUrl) {
+    lines.push(`Screenshot view: ${snapshot.screenshotUrl} (shown in the live preview panel)`)
+  }
   lines.push(`Visible text: ${snapshot.text || '(the page rendered no text)'}`)
   return lines.join('\n').slice(0, 12_000)
 }

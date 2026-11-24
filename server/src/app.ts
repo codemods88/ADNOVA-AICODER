@@ -5,6 +5,7 @@ import type { WorkspaceManager } from './workspace'
 import type { GitService } from './git'
 import type { PreviewManager } from './preview'
 import type { ProjectSecrets } from './project-secrets'
+import type { ScreenshotStore } from './screenshots'
 import type { TerminalManager } from './terminal'
 import type { UsageLedger } from './usage'
 import type { AgentOrchestrator, AgentEvent, ModelGateway, ProviderConfig } from '@adnova/core'
@@ -19,6 +20,7 @@ export interface App {
   git: GitService
   previews: PreviewManager
   secrets: ProjectSecrets
+  screenshots: ScreenshotStore
   terminals: TerminalManager
   usage: UsageLedger
   orchestrator: AgentOrchestrator

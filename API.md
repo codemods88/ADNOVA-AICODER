@@ -170,6 +170,14 @@ inference has no ceiling. It is returned by `/api/auth/me` and `/api/admin/overv
 
 Only registered preview ports are proxied; arbitrary URLs are never fetched on behalf of a client.
 
+Screenshots the agent captures with the `preview` tool are listed and served per project, and shown
+in the live preview panel:
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/projects/:id/screenshots` | Newest first: `{ name, bytes, capturedAt, url }` |
+| GET | `/api/projects/:id/screenshots/:name` | The PNG; project members only, odd names are refused |
+
 ## Advertising
 
 | Method | Path | Notes |
