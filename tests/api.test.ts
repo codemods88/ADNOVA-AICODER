@@ -468,6 +468,35 @@ describe('administration', () => {
     expect(overview.body.sandboxMode).toBe('local')
     expect(overview.body.adsEnabled).toBe(false)
     expect(Array.isArray(overview.body.usage.topSpenders)).toBe(true)
+    expect(Array.isArray(overview.body.unpricedModels)).toBe(true)
+
+    const provider = await admin.request('/api/providers', {
+      method: 'POST',
+      body: {
+        id: 'priced',
+        kind: 'openai',
+        label: 'Priced',
+        baseUrl: 'https://example.test/v1',
+        models: [{ name: 'gpt-x' }],
+      },
+    })
+    expect(provider.status).toBe(200)
+    const modelId = 'priced:gpt-x'
+    const before = await admin.request('/api/admin/overview')
+    expect(
+      (before.body.unpricedModels as Array<{ id: string }>).some((model) => model.id === modelId),
+    ).toBe(true)
+
+    const priced = await admin.request(`/api/admin/models/${encodeURIComponent(modelId)}/price`, {
+      method: 'PUT',
+      body: { inputPerMTokens: 1, outputPerMTokens: 2 },
+    })
+    expect(priced.status).toBe(200)
+    const after = await admin.request('/api/admin/overview')
+    expect(
+      (after.body.unpricedModels as Array<{ id: string }>).some((model) => model.id === modelId),
+    ).toBe(false)
+    expect((await admin.request('/api/providers/priced', { method: 'DELETE' })).status).toBe(200)
 
     const campaign = await admin.request('/api/admin/campaigns', {
       method: 'POST',

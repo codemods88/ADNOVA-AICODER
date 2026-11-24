@@ -871,6 +871,48 @@ export function createRoutes(app: App): Router {
     return json({ health: health ?? null })
   }))
 
+  router.put('/api/admin/models/:id/price', admin(async (ctx) => {
+    const model = app.getGateway().listModels().find((entry) => entry.id === ctx.params.id)
+    if (!model) throw new HttpError(404, 'Model not found')
+    if (model.local) throw new HttpError(400, 'Local models have no per-token price')
+    const body = await ctx.body<{ inputPerMTokens?: unknown; outputPerMTokens?: unknown }>()
+    const input = Number(body.inputPerMTokens)
+    const output = Number(body.outputPerMTokens)
+    if (!Number.isFinite(input) || !Number.isFinite(output) || input <= 0 || output <= 0) {
+      throw new HttpError(400, 'Both prices must be positive USD per 1M tokens')
+    }
+    const row = app.db.get<{ models_json: string }>(
+      'SELECT models_json FROM providers WHERE id = ?',
+      model.providerId,
+    )
+    if (!row) throw new HttpError(404, 'Provider not found')
+    let models: Array<{ name: string; inputPerMTokens?: number; outputPerMTokens?: number }> = []
+    try {
+      models = JSON.parse(row.models_json)
+    } catch {
+      models = []
+    }
+    const entry = models.find((item) => item.name === model.name)
+    if (!entry) throw new HttpError(404, 'Model is not stored on its provider')
+    entry.inputPerMTokens = input
+    entry.outputPerMTokens = output
+    app.db.run(
+      'UPDATE providers SET models_json = ?, updated_at = ? WHERE id = ?',
+      JSON.stringify(models),
+      Date.now(),
+      model.providerId,
+    )
+    await app.reloadProviders()
+    app.audit(
+      ctx.user.id,
+      'admin.model_priced',
+      model.id,
+      { inputPerMTokens: input, outputPerMTokens: output },
+      ctx.ip,
+    )
+    return json({ ok: true })
+  }))
+
   router.post('/api/providers', admin(async (ctx) => {
     const body = await ctx.body<{
       id?: string
@@ -1204,6 +1246,16 @@ export function createRoutes(app: App): Router {
       sandboxMode: app.config.sandboxMode,
       adsEnabled: app.config.adsEnabled,
       providers: app.providerViews(),
+      unpricedModels: app
+        .getGateway()
+        .listModels()
+        .filter((model) => !model.local && (model.inputPerMTokens <= 0 || model.outputPerMTokens <= 0))
+        .map((model) => ({
+          id: model.id,
+          providerId: model.providerId,
+          name: model.name,
+          label: model.label,
+        })),
       terminals: app.terminals.count(),
     })
   }))

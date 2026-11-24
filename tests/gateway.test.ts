@@ -5,6 +5,7 @@ import {
   OpenAiCompatibleProvider,
   OllamaProvider,
   defaultModelsFor,
+  unpricedPaidModels,
   type ModelInfo,
   type ProviderConfig,
 } from '@adnova/core'
@@ -441,6 +442,21 @@ describe('image input', () => {
 })
 
 describe('model registry defaults', () => {
+  test('flags paid models that have no usable price', () => {
+    const base = {
+      providerId: 'p',
+      label: 'M',
+      contextWindow: 1000,
+      supportsTools: true,
+    }
+    const priced = { ...base, id: 'p:priced', name: 'priced', inputPerMTokens: 1, outputPerMTokens: 2, local: false }
+    const noOutput = { ...base, id: 'p:no-output', name: 'no-output', inputPerMTokens: 1, outputPerMTokens: 0, local: false }
+    const local = { ...base, id: 'p:local', name: 'local', inputPerMTokens: 0, outputPerMTokens: 0, local: true }
+    expect(unpricedPaidModels([priced, noOutput, local]).map((model) => model.id)).toEqual([
+      'p:no-output',
+    ])
+  })
+
   test('local models are free and cloud models carry a price', () => {
     const local = defaultModelsFor({
       id: 'ollama',

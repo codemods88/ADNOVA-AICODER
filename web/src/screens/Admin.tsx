@@ -20,6 +20,7 @@ interface Overview {
   spendLimitUsd: number
   /** Paid inference is authorised but no limit is set. */
   spendUncapped: boolean
+  unpricedModels: Array<{ id: string; providerId: string; name: string; label: string }>
   sandboxMode: string
   adsEnabled: boolean
   providers: Array<{ id: string; kind: string; label: string; baseUrl: string; hasKey: boolean; models: Array<{ name: string }> }>
@@ -131,6 +132,25 @@ export function AdminScreen({
       notify('Role updated')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not update the role', 'err')
+    }
+  }
+
+  const priceModel = async (model: { id: string; name: string }) => {
+    const answer = window.prompt(
+      `Prices for ${model.name} in USD per 1M tokens, as "input,output" (for example 0.15,0.60).`,
+      '0.15,0.60',
+    )
+    if (answer === null) return
+    const [input, output] = answer.split(',').map((part) => Number(part.trim()))
+    try {
+      await api(`/api/admin/models/${encodeURIComponent(model.id)}/price`, {
+        method: 'PUT',
+        body: { inputPerMTokens: input, outputPerMTokens: output },
+      })
+      await load()
+      notify('Model price saved')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not save the model price', 'err')
     }
   }
 
@@ -258,6 +278,24 @@ export function AdminScreen({
                 enabled and <code className="mono">ADNOVA_SPEND_LIMIT_USD</code> is 0, so inference
                 cost is unbounded. Set the limit above zero to bound spend.
               </span>
+            </div>
+          )}
+          {overview.unpricedModels.length > 0 && (
+            <div className="alert alert-warn" role="alert" style={{ marginBottom: 16 }}>
+              <div>
+                <strong>Unpriced paid models.</strong> Calls to these models record $0, so budgets
+                never see that spend. Set both prices to include them.
+                <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+                  {overview.unpricedModels.map((model) => (
+                    <li key={model.id} style={{ fontSize: 12.5, marginBottom: 4 }}>
+                      <span className="mono">{model.id}</span>{' '}
+                      <button className="btn btn-sm" onClick={() => void priceModel(model)}>
+                        Set price
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             </div>
           )}
           <div className="stat-grid">

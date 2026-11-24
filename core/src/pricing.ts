@@ -15,6 +15,13 @@ export function estimateMessagesTokens(
   return messages.reduce((sum, m) => sum + estimateTokens(m.content) + 4, 0)
 }
 
+/** Paid models with no usable price record $0 spend and bypass every budget. */
+export function unpricedPaidModels(models: ModelInfo[]): ModelInfo[] {
+  return models.filter(
+    (model) => !model.local && (model.inputPerMTokens <= 0 || model.outputPerMTokens <= 0),
+  )
+}
+
 export function usageCost(model: ModelInfo, usage: TokenUsage): number {
   const input = (usage.promptTokens / 1_000_000) * model.inputPerMTokens
   const output = (usage.completionTokens / 1_000_000) * model.outputPerMTokens

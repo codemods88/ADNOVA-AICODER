@@ -21,7 +21,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | J | Secure project execution | **Partial** | Path confinement, command policy, approvals, env scrubbing, `prlimit` caps, secret-looking content refusal. Per-project secrets are encrypted at rest, injected into commands, the terminal and the preview, and redacted from command output, terminal streams, preview logs, artifacts and tool output. Docker sandbox mode is implemented but **not verified** (no Docker daemon). Local mode is not a security boundary against a determined host-level attacker. |
 | K | Git integration | **Complete** | Init/status/diff/log/branch/commit/revert through the UI and API; push deliberately excluded from the API and approval-gated at the agent level. |
 | L | Usage and cost tracking | **Complete** | Per-run token accounting, cost estimation, per-user/model/day summaries, spend cap enforcement, plan limits (per-plan daily token quota and model allow-list, enforced when a run starts), admin overview. |
-| M | Automated tests | **Complete** | 146 tests across 14 suites, all passing; includes a real-server HTTP suite, schema-migration tests, a preview WebSocket-upgrade test, and a preview-capture test against a scripted DevTools endpoint. |
+| M | Automated tests | **Complete** | 147 tests across 14 suites, all passing; includes a real-server HTTP suite, schema-migration tests, a preview WebSocket-upgrade test, and a preview-capture test against a scripted DevTools endpoint. |
 | N | Installation and deployment documentation | **Complete** | README, INSTALLATION, DEPLOYMENT, DEVELOPMENT, SECURITY, API, MODEL_PROVIDERS, TROUBLESHOOTING, CHANGELOG, CONTRIBUTING. |
 | O | No mandatory paid AI subscriptions | **Complete** | Local-first defaults, spend cap fixed at $0 until changed, no vendor account required. |
 
@@ -36,7 +36,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | 5. Agents | Twelve roles, orchestrator, approvals, progress, cancellation, file-conflict protection. |
 | 6. Web | Accounts, projects, browser IDE, terminal, isolated workspaces, previews, admin. |
 | 7. Business | Usage ledger, plans/subscriptions, ad campaign pipeline (disabled), privacy separation, admin dashboard. |
-| 8. Testing | Typecheck, 146 tests, production build, browser verification, security review pass. |
+| 8. Testing | Typecheck, 147 tests, production build, browser verification, security review pass. |
 | 9. Release | Docker files, systemd/proxy/Proxmox docs, backup script, changelog, remaining-blockers list. |
 
 ## Verified during this build
@@ -144,6 +144,7 @@ menus on Windows/macOS, and any interaction beyond registration, dashboard load 
   so reopening a project does not show it again (the persisted message still ends with the checks).
 - Redaction masks exact secret values only; a value a command re-encodes (base64, URL encoding) is
   not caught. Docker sandbox mode passes secrets as `docker run -e` arguments on the host.
+- Model prices for enabled paid providers can be edited per model; a provider whose models have no price is reported to admins and banner-ed in the overview, but it is not blocked and those calls still record $0, so the warning must be acted on. Prices live in `providers.models_json`, so deleting and re-adding a provider without keeping its model list loses them.
 - Budget admission reserves a fixed $0.50 slice per run against the unreserved remainder (so at most a few cents per run can be committed beyond the cap by in-flight work), and the reservation check is one SQLite transaction inside this server process; multiple server processes sharing the same database file are not serialized with `BEGIN IMMEDIATE`. Mid-run stops happen after each model call, not by aborting a stream mid-token. Budgets are enforced inside the gateway for every call that passes a `userId` (planning included) and refusals are recorded in `budget_blocks`; there are no embeddings yet, and any future paid path must call the gateway to inherit the check. The reset anchor is a simple timestamp (spend before it stops counting) and the global spend cap still applies on top.
 - Preview accessibility and performance findings are heuristics computed in the page: contrast uses the nearest non-transparent ancestor background (not gradients or images), tap targets use 24×24 px without WCAG's inline-text exceptions, and LCP is only present when the browser exposes a buffered entry. Screenshot baselines are one PNG per project route under the data dir, auto-created on first capture; any later visual change marks the run unverified (including intended ones until `baseline: "update"`), and the comparison samples a 64×64 grid with a 12/255 channel tolerance so small text or colour shifts can be missed.
 - Preview click/type replay and the element picker are only covered down to the tool and host boundary: CDP input dispatch and the picker's in-frame click handling have not been exercised against a real Chromium, and the picked capture is shown in the chat but is not attached to the model.

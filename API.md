@@ -196,8 +196,12 @@ Threshold crossings (80%, 95%, 100%) are recorded once per user, window and peri
 when usage is recorded, and `GET /api/admin/alerts` lists the 50 most recent with the account email.
 The web client polls `/api/usage` for the global badge and shows one toast per threshold and period.
 
-`GET /api/admin/overview` also returns `usage.topSpenders` for the current UTC month: the five highest
-accounts as `{ userId, email, costUsd, budgetLimitUsd, usedPercent }`.
+`GET /api/admin/overview` lists `unpricedModels` — enabled paid models whose calls would record $0.
+Set both prices (USD per 1M tokens, positive) with `PUT /api/admin/models/:id/price`
+(`{ inputPerMTokens, outputPerMTokens }`, admin-only, audited as `admin.model_priced`); local models
+are rejected. It also returns `usage.topSpenders` for the current UTC month: the five highest
+accounts as `{ userId, email, costUsd, budgetLimitUsd, usedPercent }`, and `unpricedModels` as
+`{ id, providerId, name, label }` (empty when every enabled paid model has a price).
 
 ## Preview
 
