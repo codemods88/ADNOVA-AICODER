@@ -16,6 +16,18 @@ interface Overview {
       budgetLimitUsd: number
       usedPercent: number
     }>
+    blockedLast24h: number
+    recentBlocks: Array<{
+      id: number
+      email: string | null
+      window: 'monthly' | 'daily'
+      modelId: string | null
+      limitUsd: number
+      spentUsd: number
+      runId: string | null
+      source: string | null
+      at: number
+    }>
   }
   spendLimitUsd: number
   /** Paid inference is authorised but no limit is set. */
@@ -382,6 +394,33 @@ export function AdminScreen({
                       <td>{alert.threshold}%</td>
                       <td>{formatMoney(alert.spent_usd)} of {formatMoney(alert.limit_usd)}</td>
                       <td className="dim" style={{ fontSize: 12 }}>{new Date(alert.created_at).toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+
+          <section className="card panel-pad" style={{ marginTop: 18 }}>
+            <div className="row-between" style={{ marginBottom: 10 }}>
+              <h2 style={{ margin: 0, fontSize: 15 }}>Recent budget blocks</h2>
+              <span className="badge">{overview.usage.blockedLast24h} in the last 24h</span>
+            </div>
+            {overview.usage.recentBlocks.length === 0 ? (
+              <p className="dim" style={{ margin: 0, fontSize: 12 }}>No model calls or runs refused yet.</p>
+            ) : (
+              <table className="table">
+                <thead><tr><th>Account</th><th>Window</th><th>Spend</th><th>Refused</th><th>When</th></tr></thead>
+                <tbody>
+                  {overview.usage.recentBlocks.map((block) => (
+                    <tr key={block.id}>
+                      <td className="mono" style={{ fontSize: 12 }}>{block.email ?? 'unknown'}</td>
+                      <td>{block.window}</td>
+                      <td>{formatMoney(block.spentUsd)} of {formatMoney(block.limitUsd)}</td>
+                      <td className="mono" style={{ fontSize: 12 }}>
+                        {block.source === 'run' ? `run ${block.runId ?? ''}` : block.modelId ?? 'call'}
+                      </td>
+                      <td className="dim" style={{ fontSize: 12 }}>{new Date(block.at).toLocaleString()}</td>
                     </tr>
                   ))}
                 </tbody>

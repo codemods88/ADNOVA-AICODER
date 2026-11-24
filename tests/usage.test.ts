@@ -375,6 +375,18 @@ describe('per-user monthly budget', () => {
       "SELECT window_kind, run_id, source, limit_usd FROM budget_blocks WHERE user_id = 'u9'",
     )
     expect(block).toMatchObject({ window_kind: 'daily', run_id: 'run-9', source: 'run', limit_usd: 2 })
+
+    // The admin overview read path surfaces the block, including planning-style calls.
+    const overview = ledger.adminOverview()
+    expect(overview.blockedLast24h).toBeGreaterThanOrEqual(1)
+    const recent = overview.recentBlocks.find((row) => row.runId === 'run-9')
+    expect(recent).toMatchObject({
+      email: 'u9@example.com',
+      window: 'daily',
+      source: 'run',
+      limitUsd: 2,
+      spentUsd: 2,
+    })
   })
 
   test('a user with no allotment anywhere is unlimited by the budget gate', () => {

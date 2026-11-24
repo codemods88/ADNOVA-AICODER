@@ -468,6 +468,8 @@ describe('administration', () => {
     expect(overview.body.sandboxMode).toBe('local')
     expect(overview.body.adsEnabled).toBe(false)
     expect(Array.isArray(overview.body.usage.topSpenders)).toBe(true)
+    expect(Array.isArray(overview.body.usage.recentBlocks)).toBe(true)
+    expect(typeof overview.body.usage.blockedLast24h).toBe('number')
     expect(Array.isArray(overview.body.unpricedModels)).toBe(true)
 
     const provider = await admin.request('/api/providers', {

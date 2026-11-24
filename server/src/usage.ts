@@ -646,6 +646,19 @@ export class UsageLedger {
       budgetLimitUsd: number
       usedPercent: number
     }>
+    blockedLast24h: number
+    recentBlocks: Array<{
+      id: number
+      userId: string | null
+      email: string | null
+      window: 'monthly' | 'daily'
+      modelId: string | null
+      limitUsd: number
+      spentUsd: number
+      runId: string | null
+      source: string | null
+      at: number
+    }>
   } {
     const totals = this.db.get<{ tokens: number | null; cost: number | null }>(
       'SELECT SUM(prompt_tokens + completion_tokens) AS tokens, SUM(cost_usd) AS cost FROM usage_events',
@@ -662,6 +675,27 @@ export class UsageLedger {
        FROM usage_events e JOIN users u ON u.id = e.user_id
        WHERE e.at >= ? GROUP BY u.id ORDER BY cost DESC LIMIT 5`,
       utcMonthStart(Date.now()),
+    )
+    const recentBlocks = this.db.all<{
+      id: number
+      user_id: string | null
+      email: string | null
+      window_kind: 'monthly' | 'daily'
+      model_id: string | null
+      limit_usd: number
+      spent_usd: number
+      run_id: string | null
+      source: string | null
+      at: number
+    }>(
+      `SELECT b.id, b.user_id, u.email, b.window_kind, b.model_id, b.limit_usd, b.spent_usd,
+              b.run_id, b.source, b.at
+       FROM budget_blocks b LEFT JOIN users u ON u.id = b.user_id
+       ORDER BY b.at DESC, b.id DESC LIMIT 10`,
+    )
+    const blockedLast24h = this.db.get<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM budget_blocks WHERE at >= ?',
+      Date.now() - 86_400_000,
     )
     return {
       costUsd: Number(totals?.cost ?? 0),
@@ -680,6 +714,19 @@ export class UsageLedger {
           usedPercent: budget.usedPercent,
         }
       }),
+      blockedLast24h: Number(blockedLast24h?.n ?? 0),
+      recentBlocks: recentBlocks.map((row) => ({
+        id: Number(row.id),
+        userId: row.user_id,
+        email: row.email,
+        window: row.window_kind,
+        modelId: row.model_id,
+        limitUsd: Number(row.limit_usd),
+        spentUsd: Number(row.spent_usd),
+        runId: row.run_id,
+        source: row.source,
+        at: Number(row.at),
+      })),
     }
   }
 }
