@@ -29,6 +29,7 @@ import {
 import { TerminalManager } from './terminal'
 import { capturePage } from './browser'
 import { ProjectSecrets } from './project-secrets'
+import { RunReviews } from './review'
 import { ScreenshotStore } from './screenshots'
 
 /** Above this the capture stays a file/URL instead of going into the prompt. */
@@ -55,6 +56,8 @@ async function main() {
   const secretBox = new SecretBox(process.env.ADNOVA_SECRET_KEY, join(config.dataDir, 'secret.key'))
   const secrets = new ProjectSecrets(db, secretBox)
   const screenshots = new ScreenshotStore(join(config.dataDir, 'screenshots'))
+  const reviews = new RunReviews(join(config.dataDir, 'reviews'))
+  void reviews.prune()
   const projectSecrets = (projectId: string) => secrets.values(projectId)
   const workspaces = new WorkspaceManager(config.dataDir, {
     sandboxMode: config.sandboxMode,
@@ -269,6 +272,7 @@ async function main() {
     previews,
     secrets,
     screenshots,
+    reviews,
     terminals,
     usage,
     integrations,

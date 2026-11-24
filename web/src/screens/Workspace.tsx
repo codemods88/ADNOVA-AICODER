@@ -23,6 +23,7 @@ import {
   type TaskView,
 } from '../panels/ChatPanel'
 import { PreviewPanel } from '../panels/PreviewPanel'
+import { ChangeReview } from '../panels/ChangeReview'
 import { ArtifactsPanel } from '../panels/ArtifactsPanel'
 import { SecretsPanel } from '../panels/SecretsPanel'
 
@@ -69,6 +70,7 @@ export function WorkspaceScreen({
   const [tasks, setTasks] = useState<TaskView[]>([])
   const [approvals, setApprovals] = useState<ApprovalView[]>([])
   const [questions, setQuestions] = useState<QuestionView[]>([])
+  const [reviewOpen, setReviewOpen] = useState(false)
   const [problems, setProblems] = useState<Array<{ id: string; text: string }>>([])
   const [output, setOutput] = useState<string[]>([])
   const [runId, setRunId] = useState<string | null>(null)
@@ -533,12 +535,17 @@ export function WorkspaceScreen({
           onCancel={() => void control('cancel')}
           onApprove={(callId, approved) => void approve(callId, approved)}
           onAnswer={(callId, reply) => void answer(callId, reply)}
+          onReview={runId ? () => setReviewOpen(true) : undefined}
         />
         <div style={{ padding: '8px 12px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--muted)' }}>
           <span>Spend cap {formatMoney(me.spendLimitUsd)}</span>
           <span>{formatTokens(usage.tokens)} tokens</span>
         </div>
       </aside>
+
+      {reviewOpen && runId && (
+        <ChangeReview runId={runId} onClose={() => setReviewOpen(false)} notify={notify} />
+      )}
     </div>
   )
 }

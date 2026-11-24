@@ -62,6 +62,7 @@ export function ChatPanel({
   onCancel,
   onApprove,
   onAnswer,
+  onReview,
 }: {
   models: ModelInfo[]
   modelId: string
@@ -82,6 +83,7 @@ export function ChatPanel({
   onCancel: () => void
   onApprove: (callId: string, approved: boolean) => void
   onAnswer: (callId: string, answer: string | null) => void
+  onReview?: () => void
 }) {
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState('')
@@ -134,6 +136,15 @@ export function ChatPanel({
               >
                 {verification.verified ? 'Verified' : 'Unverified'}
               </span>
+            )}
+            {onReview && (status === 'success' || status === 'failed' || status === 'cancelled') && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={onReview}
+                title="Review this run's file changes hunk by hunk"
+              >
+                Review changes
+              </button>
             )}
             {(status === 'running' || status === 'planning') && (
               <>

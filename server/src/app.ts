@@ -5,6 +5,7 @@ import type { WorkspaceManager } from './workspace'
 import type { GitService } from './git'
 import type { PreviewManager } from './preview'
 import type { ProjectSecrets } from './project-secrets'
+import type { RunReviews } from './review'
 import type { ScreenshotStore } from './screenshots'
 import type { TerminalManager } from './terminal'
 import type { UsageLedger } from './usage'
@@ -21,6 +22,7 @@ export interface App {
   previews: PreviewManager
   secrets: ProjectSecrets
   screenshots: ScreenshotStore
+  reviews: RunReviews
   terminals: TerminalManager
   usage: UsageLedger
   orchestrator: AgentOrchestrator

@@ -180,6 +180,7 @@ export class AgentOrchestrator {
 
   /** Starts a run in the background and returns its handle immediately. */
   start(options: {
+    runId?: string
     projectId: string
     workspace: string
     task: string
@@ -189,7 +190,7 @@ export class AgentOrchestrator {
     userId?: string
   }): OrchestratorRun {
     const run: OrchestratorRun = {
-      id: `arun_${randomUUID().slice(0, 12)}`,
+      id: options.runId ?? `arun_${randomUUID().slice(0, 12)}`,
       projectId: options.projectId,
       workspace: options.workspace,
       task: options.task,

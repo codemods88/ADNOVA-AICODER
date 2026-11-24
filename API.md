@@ -92,6 +92,8 @@ requires interactive approval and a configured remote.
 | POST | `/api/runs/:id/resume` | Resumes |
 | POST | `/api/runs/:id/approve` | `{ callId, approved }` |
 | POST | `/api/runs/:id/answer` | `{ callId, answer }` for an `ask_user` question; `answer: null` dismisses it |
+| GET | `/api/runs/:id/review` | The run's cumulative diff split into hunks; 404 when no checkpoint exists |
+| POST | `/api/runs/:id/review` | `{ files: [{ path, hash, accepted: [hunkIndexes] }] }` — keeps accepted hunks, restores the rest from the checkpoint |
 
 ### Event types
 

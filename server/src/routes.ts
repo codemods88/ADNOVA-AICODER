@@ -18,6 +18,7 @@ import { listTemplates } from './workspace'
 import { assertNotLastAdmin } from './admin'
 import { modelAllowed } from './usage'
 import { insertArtifact, validateArtifact } from './artifacts'
+import { ReviewError } from './review'
 import { buildProvider, type AgentEvent } from '@adnova/core'
 
 interface AuthedCtx extends RequestContext {
@@ -616,9 +617,14 @@ export function createRoutes(app: App): Router {
     app.db.run('UPDATE conversations SET updated_at = ? WHERE id = ?', now, conversationId)
 
     const context = await buildProjectContext(app, project.id, body.context)
+    const workspaceRoot = app.workspaces.rootFor(project.id).root
+    const runId = `arun_${randomUUID().slice(0, 12)}`
+    // Snapshot before the first edit so the run's changes can be reviewed per hunk.
+    await app.reviews.checkpoint(runId, workspaceRoot).catch(() => undefined)
     const run = app.orchestrator.start({
+      runId,
       projectId: project.id,
-      workspace: app.workspaces.rootFor(project.id).root,
+      workspace: workspaceRoot,
       task: message,
       model: body.model,
       context,
@@ -765,6 +771,53 @@ export function createRoutes(app: App): Router {
     const ok = app.orchestrator.answer(ctx.params.id, String(body.callId), answer)
     app.audit(ctx.user.id, 'run.answer', ctx.params.id, { callId: body.callId, answered: answer !== null }, ctx.ip)
     return json({ ok })
+  }))
+
+  router.get('/api/runs/:id/review', auth(async (ctx) => {
+    const row = app.db.get<{ project_id: string }>(
+      'SELECT project_id FROM agent_runs WHERE id = ?',
+      ctx.params.id,
+    )
+    if (!row) throw new HttpError(404, 'Run not found')
+    const project = loadProject(app, ctx.user, row.project_id)
+    return json(await app.reviews.diff(ctx.params.id, app.workspaces.rootFor(project.id).root))
+  }))
+
+  router.post('/api/runs/:id/review', mutating(async (ctx) => {
+    const row = app.db.get<{ project_id: string }>(
+      'SELECT project_id FROM agent_runs WHERE id = ?',
+      ctx.params.id,
+    )
+    if (!row) throw new HttpError(404, 'Run not found')
+    const project = loadProject(app, ctx.user, row.project_id)
+    const body = await ctx.body<{
+      files?: Array<{ path?: unknown; hash?: unknown; accepted?: unknown }>
+    }>()
+    const decisions = (Array.isArray(body.files) ? body.files : [])
+      .filter((file) => typeof file.path === 'string')
+      .map((file) => ({
+        path: String(file.path),
+        hash: String(file.hash ?? ''),
+        accepted: Array.isArray(file.accepted) ? file.accepted.map(Number).filter(Number.isInteger) : [],
+      }))
+    try {
+      const result = await app.reviews.apply(
+        ctx.params.id,
+        app.workspaces.rootFor(project.id).root,
+        decisions,
+      )
+      app.audit(
+        ctx.user.id,
+        'run.reviewed',
+        ctx.params.id,
+        { files: result.files.length, kept: result.kept, reverted: result.reverted },
+        ctx.ip,
+      )
+      return json(result)
+    } catch (err) {
+      if (err instanceof ReviewError) throw new HttpError(err.status, err.message)
+      throw err
+    }
   }))
 
   // ---------- models & providers ----------
