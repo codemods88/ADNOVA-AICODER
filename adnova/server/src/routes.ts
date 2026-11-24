@@ -1,0 +1,1109 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { stat, readFile, writeFile, mkdir, readdir, rm } from 'node:fs/promises'
+import { join, relative } from 'node:path'
+import type { App } from './app'
+import { HttpError, parseCookies, SESSION_COOKIE, CSRF_COOKIE, type User } from './auth'
+import {
+  Router,
+  assertSameOrigin,
+  clientIp,
+  errorResponse,
+  json,
+  readJson,
+  type Handler,
+  type RequestContext,
+} from './http'
+import { listTemplates } from './workspace'
+import type { AgentEvent } from '@adnova/core'
+
+interface AuthedCtx extends RequestContext {
+  user: User
+  viaToken: boolean
+}
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+/**
+ * Double-submit CSRF check for unauthenticated mutations (login, registration).
+ * Cookie-authenticated routes go through `mutating`, which applies the same
+ * rule alongside the origin check.
+ */
+function assertCsrf(req: Request): void {
+  const header = req.headers.get('x-adnova-csrf')
+  const cookie = parseCookies(req.headers.get('cookie'))[CSRF_COOKIE]
+  if (!header || !cookie || header !== cookie) {
+    throw new HttpError(403, 'CSRF token missing or invalid')
+  }
+}
+
+export function createRoutes(app: App): Router {
+  const router = new Router()
+  const authLimiter = newLimit(12, 60_000)
+  const chatLimiter = newLimit(30, 60_000)
+  const apiLimiter = newLimit(600, 60_000)
+
+  const auth = (handler: (ctx: AuthedCtx) => Promise<Response>): Handler => {
+    return async (ctx) => {
+      const resolution = resolveAuth(app, ctx)
+      if (!resolution) throw new HttpError(401, 'Authentication required')
+      const limit = apiLimiter.check(`${resolution.user.id}:${ctx.ip}`)
+      if (!limit.ok) {
+        return json(
+          { error: 'Rate limit exceeded' },
+          { status: 429, headers: { 'retry-after': String(limit.retryAfterSeconds) } },
+        )
+      }
+      return handler({ ...ctx, ...resolution })
+    }
+  }
+
+  const admin = (handler: (ctx: AuthedCtx) => Promise<Response>): Handler =>
+    auth(async (ctx) => {
+      if (ctx.user.role !== 'admin') throw new HttpError(403, 'Administrator access required')
+      return handler(ctx)
+    })
+
+  const mutating = (handler: (ctx: AuthedCtx) => Promise<Response>): Handler =>
+    auth(async (ctx) => {
+      if (!ctx.viaToken) {
+        assertSameOrigin(ctx.req, {
+          publicUrl: app.config.publicUrl,
+          trustedOrigins: app.config.trustedOrigins,
+          allowMissingOrigin: false,
+        })
+        const headerToken = ctx.req.headers.get('x-adnova-csrf')
+        const cookieToken = parseCookies(ctx.req.headers.get('cookie'))[CSRF_COOKIE]
+        if (!headerToken || !cookieToken || headerToken !== cookieToken) {
+          throw new HttpError(403, 'CSRF token missing or invalid')
+        }
+      }
+      return handler(ctx)
+    })
+
+  // ---------- health ----------
+  router.get('/api/health', async () => {
+    return json({ ok: true, service: 'adnova', version: '0.1.0', time: Date.now() })
+  })
+
+  // ---------- auth ----------
+  router.get('/api/auth/csrf', async () => {
+    const token = crypto.randomUUID().replace(/-/g, '')
+    return json({ csrfToken: token }, {
+      headers: {
+        'set-cookie': `adnova_csrf=${token}; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 14}`,
+      },
+    })
+  })
+
+  router.post('/api/auth/register', async (ctx) => {
+    assertSameOrigin(ctx.req, { publicUrl: app.config.publicUrl, trustedOrigins: app.config.trustedOrigins })
+    assertCsrf(ctx.req)
+    const limit = authLimiter.check(`register:${ctx.ip}`)
+    if (!limit.ok) throw new HttpError(429, 'Too many attempts, try again shortly')
+    if (!app.auth.registrationOpen) throw new HttpError(403, 'Registration is disabled on this instance')
+    const body = await ctx.body<{ email?: string; password?: string; name?: string }>()
+    if (!body.email || !body.password) throw new HttpError(400, 'Email and password are required')
+    if (app.config.requireEmailDomain && !body.email.toLowerCase().endsWith(`@${app.config.requireEmailDomain.toLowerCase()}`)) {
+      throw new HttpError(403, `Registration is limited to @${app.config.requireEmailDomain} addresses`)
+    }
+    const existingUsers = app.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM users')
+    const firstUser = Number(existingUsers?.n ?? 0) === 0
+    const user = await app.auth.createUser({
+      email: body.email,
+      password: body.password,
+      name: body.name,
+      role: firstUser ? 'admin' : 'user',
+    })
+    const session = app.auth.createSession(user.id, {
+      ip: ctx.ip,
+      userAgent: ctx.req.headers.get('user-agent') ?? undefined,
+    })
+    app.audit(user.id, 'auth.register', user.id, {}, ctx.ip)
+    return json(
+      { user: publicUser(user) },
+      { status: 201, headers: { 'set-cookie': sessionCookie(session.cookie, app) } },
+    )
+  })
+
+  router.post('/api/auth/login', async (ctx) => {
+    assertSameOrigin(ctx.req, { publicUrl: app.config.publicUrl, trustedOrigins: app.config.trustedOrigins })
+    assertCsrf(ctx.req)
+    const limit = authLimiter.check(`login:${ctx.ip}`)
+    if (!limit.ok) throw new HttpError(429, 'Too many login attempts, try again shortly')
+    const body = await ctx.body<{ email?: string; password?: string }>()
+    if (!body.email || !body.password) throw new HttpError(400, 'Email and password are required')
+    const user = await app.auth.verifyPassword(body.email, body.password)
+    if (!user) throw new HttpError(401, 'Invalid email or password')
+    const session = app.auth.createSession(user.id, {
+      ip: ctx.ip,
+      userAgent: ctx.req.headers.get('user-agent') ?? undefined,
+    })
+    app.audit(user.id, 'auth.login', user.id, {}, ctx.ip)
+    return json(
+      { user: publicUser(user) },
+      { headers: { 'set-cookie': sessionCookie(session.cookie, app) } },
+    )
+  })
+
+  router.post('/api/auth/logout', async (ctx) => {
+    assertSameOrigin(ctx.req, { publicUrl: app.config.publicUrl, trustedOrigins: app.config.trustedOrigins })
+    const cookies = parseCookies(ctx.req.headers.get('cookie'))
+    app.auth.destroySession(cookies[SESSION_COOKIE])
+    return json(
+      { ok: true },
+      {
+        headers: {
+          'set-cookie': `adnova_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+        },
+      },
+    )
+  })
+
+  router.get('/api/auth/me', auth(async (ctx) => {
+    return json({
+      user: publicUser(ctx.user),
+      auth: { viaToken: ctx.viaToken },
+      spendLimitUsd: app.config.spendLimitUsd,
+      spentUsd: app.usage.spentUsd,
+      registrationOpen: app.auth.registrationOpen,
+      adsEnabled: app.config.adsEnabled,
+      models: app.getGateway().listModels(),
+      templates: listTemplates(),
+    })
+  }))
+
+  router.patch('/api/auth/profile', mutating(async (ctx) => {
+    const body = await ctx.body<{ name?: string }>()
+    const name = String(body.name ?? '').trim().slice(0, 80)
+    if (!name) throw new HttpError(400, 'Name is required')
+    app.db.run('UPDATE users SET name = ? WHERE id = ?', name, ctx.user.id)
+    return json({ user: publicUser(app.auth.getUser(ctx.user.id)!) })
+  }))
+
+  router.post('/api/auth/password', mutating(async (ctx) => {
+    const body = await ctx.body<{ current?: string; next?: string }>()
+    if (!body.current || !body.next) throw new HttpError(400, 'Current and new password are required')
+    await app.auth.changePassword(ctx.user.id, body.current, body.next)
+    app.audit(ctx.user.id, 'auth.password_changed', ctx.user.id, {}, ctx.ip)
+    return json({ ok: true }, {
+      headers: { 'set-cookie': 'adnova_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' },
+    })
+  }))
+
+  router.get('/api/auth/tokens', auth(async (ctx) => json({ tokens: app.auth.listTokens(ctx.user.id) })))
+
+  router.post('/api/auth/tokens', mutating(async (ctx) => {
+    const body = await ctx.body<{ name?: string }>()
+    const created = app.auth.createApiToken(ctx.user.id, String(body.name ?? 'CLI token'))
+    app.audit(ctx.user.id, 'auth.token_created', created.id, {}, ctx.ip)
+    return json({ token: created.token, id: created.id }, { status: 201 })
+  }))
+
+  router.delete('/api/auth/tokens/:id', mutating(async (ctx) => {
+    app.auth.revokeToken(ctx.user.id, ctx.params.id)
+    return json({ ok: true })
+  }))
+
+  // ---------- projects ----------
+  router.get('/api/projects', auth(async (ctx) => {
+    const rows = app.db.all<ProjectRow>(
+      `SELECT p.* FROM projects p
+       WHERE p.archived = 0 AND (
+         p.owner_id = ? OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ?)
+       )
+       ORDER BY p.updated_at DESC`,
+      ctx.user.id,
+      ctx.user.id,
+    )
+    return json({
+      projects: rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        template: row.template,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        role: row.owner_id === ctx.user.id ? 'owner' : 'member',
+      })),
+    })
+  }))
+
+  router.post('/api/projects', mutating(async (ctx) => {
+    const body = await ctx.body<{ name?: string; description?: string; template?: string }>()
+    const name = String(body.name ?? '').trim().slice(0, 80)
+    if (!name) throw new HttpError(400, 'Project name is required')
+    const template = String(body.template ?? 'empty')
+    const id = `prj_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+    const now = Date.now()
+    app.db.run(
+      `INSERT INTO projects (id, owner_id, name, description, template, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      ctx.user.id,
+      name,
+      String(body.description ?? '').slice(0, 500),
+      template,
+      now,
+      now,
+    )
+    await app.workspaces.ensureWorkspace(id, template)
+    await app.git.init(id).catch(() => undefined)
+    app.activity(id, ctx.user.id, 'project.created', template)
+    app.audit(ctx.user.id, 'project.created', id, { name }, ctx.ip)
+    return json({ project: { id, name, description: body.description ?? '', template, createdAt: now, updatedAt: now } }, { status: 201 })
+  }))
+
+  router.get('/api/projects/:id', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const workspace = app.workspaces.rootFor(project.id)
+    return json({
+      project: {
+        id: project.id,
+        name: project.name,
+        description: project.description,
+        template: project.template,
+        createdAt: project.created_at,
+        updatedAt: project.updated_at,
+      },
+      workspace: workspace.root,
+      preview: app.previews.get(project.id) ?? null,
+      activity: app.db.all(
+        'SELECT action, detail, at FROM project_activity WHERE project_id = ? ORDER BY id DESC LIMIT 25',
+        project.id,
+      ),
+    })
+  }))
+
+  router.patch('/api/projects/:id', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const body = await ctx.body<{ name?: string; description?: string }>()
+    const name = body.name !== undefined ? String(body.name).trim().slice(0, 80) : project.name
+    if (!name) throw new HttpError(400, 'Project name is required')
+    app.db.run(
+      'UPDATE projects SET name = ?, description = ?, updated_at = ? WHERE id = ?',
+      name,
+      body.description !== undefined ? String(body.description).slice(0, 500) : project.description,
+      Date.now(),
+      project.id,
+    )
+    return json({ ok: true })
+  }))
+
+  router.delete('/api/projects/:id', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    if (project.owner_id !== ctx.user.id) throw new HttpError(403, 'Only the owner can delete a project')
+    await app.previews.stop(project.id)
+    app.db.run('DELETE FROM projects WHERE id = ?', project.id)
+    await app.workspaces.trash(project.id).catch(() => undefined)
+    app.audit(ctx.user.id, 'project.deleted', project.id, { name: project.name }, ctx.ip)
+    return json({ ok: true })
+  }))
+
+  // ---------- files ----------
+  router.get('/api/projects/:id/files', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const path = ctx.url.searchParams.get('path') ?? '.'
+    const depth = Math.min(6, Math.max(1, Number(ctx.url.searchParams.get('depth') ?? 3)))
+    const root = app.workspaces.rootFor(project.id).root
+    const target = app.workspaces.resolve(project.id, path)
+    const info = await stat(target).catch(() => null)
+    if (!info) throw new HttpError(404, 'Path not found')
+    const entries = info.isDirectory()
+      ? await listTree(target, root, depth, new Set(['node_modules', '.git', 'dist', '.next']))
+      : [{ path, type: 'file', size: info.size }]
+    return json({ path, entries })
+  }))
+
+  router.get('/api/projects/:id/file', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const path = ctx.url.searchParams.get('path')
+    if (!path) throw new HttpError(400, 'path is required')
+    const absolute = app.workspaces.resolve(project.id, path)
+    const info = await stat(absolute).catch(() => null)
+    if (!info || info.isDirectory()) throw new HttpError(404, 'File not found')
+    if (info.size > MAX_FILE_BYTES) throw new HttpError(413, 'File is larger than 2 MB; use the terminal to inspect it')
+    const buffer = await readFile(absolute)
+    const binary = buffer.includes(0)
+    return json({
+      path,
+      size: info.size,
+      mtime: info.mtimeMs,
+      binary,
+      content: binary ? '' : buffer.toString('utf8'),
+    })
+  }))
+
+  router.put('/api/projects/:id/file', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const body = await ctx.body<{ path?: string; content?: string; expectedMtime?: number }>()
+    const path = String(body.path ?? '')
+    if (!path) throw new HttpError(400, 'path is required')
+    const content = String(body.content ?? '')
+    if (content.length > MAX_FILE_BYTES) throw new HttpError(413, 'File exceeds the 2 MB editor limit')
+    const absolute = app.workspaces.resolve(project.id, path)
+    const existing = await stat(absolute).catch(() => null)
+    if (existing && body.expectedMtime && Math.abs(existing.mtimeMs - body.expectedMtime) > 1) {
+      return json(
+        { error: 'This file changed on disk since you opened it.', current: await readFile(absolute, 'utf8').catch(() => '') },
+        { status: 409 },
+      )
+    }
+    await mkdir(join(absolute, '..'), { recursive: true })
+    await writeFile(absolute, content, 'utf8')
+    const info = await stat(absolute)
+    app.db.run('UPDATE projects SET updated_at = ? WHERE id = ?', Date.now(), project.id)
+    app.activity(project.id, ctx.user.id, 'file.saved', path)
+    return json({ ok: true, mtime: info.mtimeMs, size: info.size })
+  }))
+
+  router.post('/api/projects/:id/directory', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const body = await ctx.body<{ path?: string }>()
+    const path = String(body.path ?? '')
+    if (!path) throw new HttpError(400, 'path is required')
+    await mkdir(app.workspaces.resolve(project.id, path), { recursive: true })
+    return json({ ok: true })
+  }))
+
+  router.delete('/api/projects/:id/file', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const path = ctx.url.searchParams.get('path')
+    if (!path) throw new HttpError(400, 'path is required')
+    const absolute = app.workspaces.resolve(project.id, path)
+    if (absolute === app.workspaces.rootFor(project.id).root) throw new HttpError(400, 'Refusing to delete the workspace root')
+    await rm(absolute, { recursive: true, force: false })
+    app.activity(project.id, ctx.user.id, 'file.deleted', path)
+    app.audit(ctx.user.id, 'file.deleted', project.id, { path }, ctx.ip)
+    return json({ ok: true })
+  }))
+
+  router.post('/api/projects/:id/upload', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const form = await ctx.req.formData()
+    const targetDir = String(form.get('path') ?? '.')
+    const file = form.get('file')
+    if (!(file instanceof File)) throw new HttpError(400, 'file is required')
+    if (file.size > MAX_UPLOAD_BYTES) throw new HttpError(413, 'Uploads are limited to 10 MB')
+    const name = file.name.replace(/[\\/]/g, '_')
+    const absolute = app.workspaces.resolve(project.id, join(targetDir, name))
+    await mkdir(join(absolute, '..'), { recursive: true })
+    await writeFile(absolute, new Uint8Array(await file.arrayBuffer()))
+    app.activity(project.id, ctx.user.id, 'file.uploaded', name)
+    return json({ ok: true, path: relative(app.workspaces.rootFor(project.id).root, absolute) })
+  }))
+
+  router.get('/api/projects/:id/download', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const path = ctx.url.searchParams.get('path')
+    if (!path) throw new HttpError(400, 'path is required')
+    const absolute = app.workspaces.resolve(project.id, path)
+    const info = await stat(absolute).catch(() => null)
+    if (!info || info.isDirectory()) throw new HttpError(404, 'File not found')
+    return new Response(Bun.file(absolute), {
+      headers: {
+        'content-type': 'application/octet-stream',
+        'content-disposition': `attachment; filename="${path.split('/').pop()}"`,
+      },
+    })
+  }))
+
+  router.get('/api/projects/:id/export', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const workspace = app.workspaces.rootFor(project.id)
+    const proc = Bun.spawn(['tar', '-czf', '-', '--exclude=node_modules', '--exclude=.git', '.'], {
+      cwd: workspace.root,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    return new Response(proc.stdout, {
+      headers: {
+        'content-type': 'application/gzip',
+        'content-disposition': `attachment; filename="${project.name.replace(/[^a-zA-Z0-9_-]/g, '-')}.tar.gz"`,
+      },
+    })
+  }))
+
+  router.get('/api/projects/:id/search', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const query = ctx.url.searchParams.get('q')?.slice(0, 200) ?? ''
+    if (!query) return json({ matches: [] })
+    const rg = Bun.which('rg')
+    if (!rg) return json({ matches: [], note: 'ripgrep is not installed on this host' })
+    const proc = Bun.spawn(
+      [rg, '--line-number', '--no-heading', '--color', 'never', '-m', '6', '-F', '--', query, '.'],
+      { cwd: app.workspaces.rootFor(project.id).root, stdout: 'pipe', stderr: 'pipe' },
+    )
+    const text = await new Response(proc.stdout).text()
+    await proc.exited
+    const matches = text
+      .split('\n')
+      .filter(Boolean)
+      .slice(0, 200)
+      .map((line) => {
+        const [file, lineNo, ...rest] = line.split(':')
+        return { file: file?.replace(/^\.\//, ''), line: Number(lineNo), text: rest.join(':').trim().slice(0, 300) }
+      })
+    return json({ matches })
+  }))
+
+  // ---------- git ----------
+  router.get('/api/projects/:id/git/status', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    return json(await app.git.status(project.id))
+  }))
+
+  router.get('/api/projects/:id/git/diff', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const diff = await app.git.diff(
+      project.id,
+      ctx.url.searchParams.get('path') ?? undefined,
+      ctx.url.searchParams.get('staged') === '1',
+    )
+    return json({ diff })
+  }))
+
+  router.get('/api/projects/:id/git/log', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    return json({ commits: await app.git.log(project.id), branches: await app.git.branches(project.id) })
+  }))
+
+  router.post('/api/projects/:id/git/commit', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const body = await ctx.body<{ message?: string }>()
+    const message = String(body.message ?? '').trim()
+    if (!message) throw new HttpError(400, 'Commit message is required')
+    const result = await app.git.commit(project.id, message, ctx.user.name || ctx.user.email, ctx.user.email)
+    app.activity(project.id, ctx.user.id, 'git.commit', message.slice(0, 120))
+    return json(result, { status: result.ok ? 200 : 400 })
+  }))
+
+  router.post('/api/projects/:id/git/init', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    await app.git.init(project.id)
+    return json({ ok: true })
+  }))
+
+  router.post('/api/projects/:id/git/branch', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const body = await ctx.body<{ branch?: string }>()
+    const branch = String(body.branch ?? '')
+    const result = await app.git.checkout(project.id, branch)
+    return json(result, { status: result.ok ? 200 : 400 })
+  }))
+
+  router.post('/api/projects/:id/git/revert', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const body = await ctx.body<{ path?: string }>()
+    if (!body.path) throw new HttpError(400, 'path is required')
+    const result = await app.git.revertFile(project.id, String(body.path))
+    app.activity(project.id, ctx.user.id, 'git.revert', String(body.path))
+    return json(result, { status: result.ok ? 200 : 400 })
+  }))
+
+  // ---------- chat & agent runs ----------
+  router.get('/api/projects/:id/messages', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const conversationId = ctx.url.searchParams.get('conversationId')
+    const conversation = conversationId
+      ? app.db.get<{ id: string }>(
+          'SELECT id FROM conversations WHERE id = ? AND project_id = ?',
+          conversationId,
+          project.id,
+        )
+      : app.db.get<{ id: string }>(
+          'SELECT id FROM conversations WHERE project_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT 1',
+          project.id,
+          ctx.user.id,
+        )
+    const messages = conversation
+      ? app.db.all<{ id: string; role: string; content: string; created_at: number }>(
+          'SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 200',
+          conversation.id,
+        )
+      : []
+    const runs = app.db.all(
+      'SELECT id, task, status, model, cost_usd, created_at, finished_at FROM agent_runs WHERE project_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 10',
+      project.id,
+      ctx.user.id,
+    )
+    return json({ conversationId: conversation?.id ?? null, messages, runs })
+  }))
+
+  router.post('/api/projects/:id/chat', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const limit = chatLimiter.check(`chat:${ctx.user.id}`)
+    if (!limit.ok) throw new HttpError(429, 'Too many agent runs; wait a moment before retrying')
+    const body = await ctx.body<{ message?: string; model?: string; conversationId?: string; context?: string }>()
+    const message = String(body.message ?? '').trim()
+    if (!message) throw new HttpError(400, 'message is required')
+    if (message.length > 8000) throw new HttpError(413, 'Message is limited to 8000 characters')
+
+    const active = app.orchestrator
+      .listRuns()
+      .filter((run) => run.status === 'planning' || run.status === 'running' || run.status === 'paused')
+    if (active.length >= app.config.maxConcurrentRuns * 4) {
+      throw new HttpError(429, 'This instance is at its concurrent agent limit; try again shortly')
+    }
+
+    const now = Date.now()
+    let conversationId = body.conversationId
+    if (conversationId) {
+      const row = app.db.get<{ id: string }>(
+        'SELECT id FROM conversations WHERE id = ? AND project_id = ?',
+        conversationId,
+        project.id,
+      )
+      if (!row) conversationId = undefined
+    }
+    if (!conversationId) {
+      conversationId = `cnv_${randomUUID().slice(0, 12)}`
+      app.db.run(
+        'INSERT INTO conversations (id, project_id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        conversationId,
+        project.id,
+        ctx.user.id,
+        message.slice(0, 60),
+        now,
+        now,
+      )
+    }
+    app.db.run(
+      'INSERT INTO messages (id, conversation_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+      `msg_${randomUUID().slice(0, 12)}`,
+      conversationId,
+      'user',
+      message,
+      now,
+    )
+    app.db.run('UPDATE conversations SET updated_at = ? WHERE id = ?', now, conversationId)
+
+    const context = await buildProjectContext(app, project.id, body.context)
+    const run = app.orchestrator.start({
+      projectId: project.id,
+      workspace: app.workspaces.rootFor(project.id).root,
+      task: message,
+      model: body.model,
+      context,
+    })
+    app.db.run(
+      `INSERT INTO agent_runs (id, project_id, user_id, conversation_id, task, model, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'planning', ?)`,
+      run.id,
+      project.id,
+      ctx.user.id,
+      conversationId,
+      message,
+      body.model ?? app.getGateway().defaultModel ?? '',
+      Date.now(),
+    )
+    app.activity(project.id, ctx.user.id, 'agent.started', message.slice(0, 120))
+    return json({ runId: run.id, conversationId }, { status: 202 })
+  }))
+
+  router.get('/api/runs/:id', auth(async (ctx) => {
+    const run = app.orchestrator.getRun(ctx.params.id)
+    const row = app.db.get<{
+      id: string
+      project_id: string
+      status: string
+      task: string
+      model: string
+      cost_usd: number
+      created_at: number
+      finished_at: number | null
+      user_id: string
+    }>('SELECT * FROM agent_runs WHERE id = ?', ctx.params.id)
+    if (!row) throw new HttpError(404, 'Run not found')
+    if (row.user_id !== ctx.user.id && ctx.user.role !== 'admin') {
+      throw new HttpError(403, 'You cannot view this run')
+    }
+    return json({
+      run: {
+        id: row.id,
+        projectId: row.project_id,
+        task: row.task,
+        status: run?.status ?? row.status,
+        model: row.model,
+        costUsd: run?.costUsd ?? row.cost_usd,
+        usage: run?.usage ?? null,
+        subtasks: run?.subtasks ?? JSON.parse(
+          app.db.get<{ subtasks_json: string }>('SELECT subtasks_json FROM agent_runs WHERE id = ?', row.id)?.subtasks_json ?? '[]',
+        ),
+        createdAt: row.created_at,
+        finishedAt: row.finished_at,
+      },
+      events: app.orchestrator.bus.eventsFor(row.id),
+    })
+  }))
+
+  router.get('/api/runs/:id/events', auth(async (ctx) => {
+    const row = app.db.get<{ user_id: string; project_id: string }>(
+      'SELECT user_id, project_id FROM agent_runs WHERE id = ?',
+      ctx.params.id,
+    )
+    if (!row) throw new HttpError(404, 'Run not found')
+    if (row.user_id !== ctx.user.id && ctx.user.role !== 'admin') {
+      throw new HttpError(403, 'You cannot view this run')
+    }
+    const encoder = new TextEncoder()
+    const history = app.orchestrator.bus.eventsFor(ctx.params.id)
+    let unsubscribe: (() => void) | null = null
+    let keepAlive: ReturnType<typeof setInterval> | null = null
+    const stream = new ReadableStream({
+      start(controller) {
+        const send = (event: AgentEvent) => {
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+          } catch {
+            /* closed */
+          }
+        }
+        for (const event of history) send(event)
+        unsubscribe = app.subscribe(ctx.params.id, send)
+        keepAlive = setInterval(() => {
+          try {
+            controller.enqueue(encoder.encode(': ping\n\n'))
+          } catch {
+            /* closed */
+          }
+        }, 15_000)
+        ctx.req.signal.addEventListener('abort', () => {
+          unsubscribe?.()
+          if (keepAlive) clearInterval(keepAlive)
+          try {
+            controller.close()
+          } catch {
+            /* already closed */
+          }
+        })
+      },
+      cancel() {
+        unsubscribe?.()
+        if (keepAlive) clearInterval(keepAlive)
+      },
+    })
+    return new Response(stream, {
+      headers: {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+      },
+    })
+  }))
+
+  const runControl = (action: 'cancel' | 'pause' | 'resume') =>
+    mutating(async (ctx) => {
+      const row = app.db.get<{ user_id: string }>('SELECT user_id FROM agent_runs WHERE id = ?', ctx.params.id)
+      if (!row) throw new HttpError(404, 'Run not found')
+      if (row.user_id !== ctx.user.id) throw new HttpError(403, 'You cannot control this run')
+      const ok = app.orchestrator[action](ctx.params.id)
+      return json({ ok })
+    })
+
+  router.post('/api/runs/:id/cancel', runControl('cancel'))
+  router.post('/api/runs/:id/pause', runControl('pause'))
+  router.post('/api/runs/:id/resume', runControl('resume'))
+
+  router.post('/api/runs/:id/approve', mutating(async (ctx) => {
+    const row = app.db.get<{ user_id: string }>('SELECT user_id FROM agent_runs WHERE id = ?', ctx.params.id)
+    if (!row) throw new HttpError(404, 'Run not found')
+    if (row.user_id !== ctx.user.id) throw new HttpError(403, 'You cannot approve actions on this run')
+    const body = await ctx.body<{ callId?: string; approved?: boolean }>()
+    if (!body.callId) throw new HttpError(400, 'callId is required')
+    const ok = app.orchestrator.approve(ctx.params.id, String(body.callId), Boolean(body.approved))
+    app.audit(ctx.user.id, 'run.approval', ctx.params.id, { callId: body.callId, approved: Boolean(body.approved) }, ctx.ip)
+    return json({ ok })
+  }))
+
+  // ---------- models & providers ----------
+  router.get('/api/models', auth(async (ctx) => {
+    const gateway = app.getGateway()
+    return json({
+      models: gateway.listModels(),
+      defaultModel: gateway.defaultModel,
+      spendLimitUsd: app.config.spendLimitUsd,
+      spentUsd: app.usage.spentUsd,
+    })
+  }))
+
+  router.get('/api/providers', auth(async () => json({ providers: app.providerViews() })))
+
+  router.post('/api/providers/:id/test', auth(async (ctx) => {
+    const gateway = app.getGateway()
+    const providerId = ctx.params.id
+    const models = gateway.listModels().filter((m) => m.providerId === providerId)
+    if (!models.length) throw new HttpError(404, 'Unknown provider')
+    const health = (await gateway.health(true)).find((h) => h.providerId === providerId)
+    return json({ health: health ?? null })
+  }))
+
+  router.post('/api/providers', admin(async (ctx) => {
+    const body = await ctx.body<{
+      id?: string
+      kind?: string
+      label?: string
+      baseUrl?: string
+      apiKey?: string
+      models?: Array<{ name: string; contextWindow?: number; inputPerMTokens?: number; outputPerMTokens?: number }>
+      enabled?: boolean
+    }>()
+    const kind = String(body.kind ?? 'openai') as 'ollama' | 'openai' | 'anthropic'
+    if (!['ollama', 'openai', 'anthropic'].includes(kind)) throw new HttpError(400, 'Unsupported provider kind')
+    const id = String(body.id ?? kind).replace(/[^a-z0-9_-]/gi, '').slice(0, 32)
+    if (!id) throw new HttpError(400, 'Provider id is required')
+    const baseUrl = String(body.baseUrl ?? '').replace(/\/+$/, '')
+    if (!/^https?:\/\//.test(baseUrl)) throw new HttpError(400, 'baseUrl must be an http(s) URL')
+    await app.saveProvider({
+      id,
+      kind,
+      label: String(body.label ?? id),
+      baseUrl,
+      apiKey: body.apiKey || undefined,
+      enabled: body.enabled ?? true,
+      models: body.models?.length ? body.models : undefined,
+    })
+    app.audit(ctx.user.id, 'provider.saved', id, { kind, baseUrl }, ctx.ip)
+    return json({ ok: true, providers: app.providerViews() })
+  }))
+
+  router.delete('/api/providers/:id', admin(async (ctx) => {
+    await app.removeProvider(ctx.params.id)
+    app.audit(ctx.user.id, 'provider.removed', ctx.params.id, {}, ctx.ip)
+    return json({ ok: true })
+  }))
+
+  // ---------- usage ----------
+  router.get('/api/usage', auth(async (ctx) => {
+    return json({
+      summary: app.usage.summary(ctx.user.id),
+      spendLimitUsd: app.config.spendLimitUsd,
+      spentUsd: app.usage.spentUsd,
+    })
+  }))
+
+  // ---------- preview ----------
+  router.get('/api/projects/:id/preview', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    return json({ preview: app.previews.get(project.id) ?? null })
+  }))
+
+  router.post('/api/projects/:id/preview/start', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const state = await app.previews.start(project.id)
+    app.db.run(
+      `INSERT INTO preview_sessions (id, project_id, port, command, status, started_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      `pv_${randomUUID().slice(0, 10)}`,
+      project.id,
+      state.port,
+      state.command,
+      state.status,
+      state.startedAt,
+    )
+    app.activity(project.id, ctx.user.id, 'preview.started', state.command)
+    return json({ preview: state }, { status: state.status === 'running' ? 200 : 502 })
+  }))
+
+  router.post('/api/projects/:id/preview/stop', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    await app.previews.stop(project.id)
+    app.activity(project.id, ctx.user.id, 'preview.stopped', '')
+    return json({ preview: app.previews.get(project.id) ?? null })
+  }))
+
+  for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'] as const) {
+    router.add(method, '/api/projects/:id/preview/*wildcard', auth(async (ctx) => {
+      const project = loadProject(app, ctx.user, ctx.params.id)
+      const path = ctx.params.wildcard ?? ''
+      return app.previews.proxy(project.id, path, ctx.req)
+    }))
+  }
+
+  // ---------- ads ----------
+  router.get('/api/ads', auth(async (ctx) => {
+    if (!app.config.adsEnabled) return json({ ad: null, enabled: false })
+    const slot = ctx.url.searchParams.get('slot') ?? 'sidebar'
+    const campaigns = app.db.all<AdRow>(
+      `SELECT * FROM ad_campaigns WHERE active = 1 AND slot = ?
+       AND (starts_at IS NULL OR starts_at <= ?) AND (ends_at IS NULL OR ends_at >= ?)`,
+      slot,
+      Date.now(),
+      Date.now(),
+    )
+    if (!campaigns.length) return json({ ad: null, enabled: true })
+    const campaign = campaigns[Math.floor(Math.random() * campaigns.length)]!
+    app.db.run('UPDATE ad_campaigns SET impressions = impressions + 1 WHERE id = ?', campaign.id)
+    app.db.run(
+      'INSERT INTO ad_events (campaign_id, type, user_hash, at) VALUES (?, ?, ?, ?)',
+      campaign.id,
+      'impression',
+      hashUser(campaign.id + ctx.user.id),
+      Date.now(),
+    )
+    return json({
+      ad: { id: campaign.id, advertiser: campaign.advertiser, body: campaign.body, url: `/api/ads/${campaign.id}/click` },
+      enabled: true,
+    })
+  }))
+
+  router.post('/api/ads/:id/click', auth(async (ctx) => {
+    if (!app.config.adsEnabled) throw new HttpError(404, 'Advertising is disabled')
+    const campaign = app.db.get<AdRow>('SELECT * FROM ad_campaigns WHERE id = ? AND active = 1', ctx.params.id)
+    if (!campaign) throw new HttpError(404, 'Campaign not found')
+    app.db.run('UPDATE ad_campaigns SET clicks = clicks + 1 WHERE id = ?', campaign.id)
+    app.db.run(
+      'INSERT INTO ad_events (campaign_id, type, user_hash, at) VALUES (?, ?, ?, ?)',
+      campaign.id,
+      'click',
+      hashUser(campaign.id + ctx.user.id),
+      Date.now(),
+    )
+    return json({ url: campaign.url })
+  }))
+
+  // ---------- admin ----------
+  router.get('/api/admin/overview', admin(async () => {
+    return json({
+      usage: app.usage.adminOverview(),
+      spendLimitUsd: app.config.spendLimitUsd,
+      sandboxMode: app.config.sandboxMode,
+      adsEnabled: app.config.adsEnabled,
+      providers: app.providerViews(),
+      terminals: app.terminals.count(),
+    })
+  }))
+
+  router.get('/api/admin/users', admin(async () => {
+    const users = app.db.all<{
+      id: string
+      email: string
+      name: string
+      role: string
+      plan: string
+      created_at: number
+      last_login_at: number | null
+      disabled: number
+    }>('SELECT id, email, name, role, plan, created_at, last_login_at, disabled FROM users ORDER BY created_at DESC LIMIT 200')
+    return json({ users })
+  }))
+
+  router.post('/api/admin/users/:id/role', admin(async (ctx) => {
+    const body = await ctx.body<{ role?: string }>()
+    if (!['admin', 'user'].includes(String(body.role))) throw new HttpError(400, 'role must be admin or user')
+    app.db.run('UPDATE users SET role = ? WHERE id = ?', body.role, ctx.params.id)
+    app.audit(ctx.user.id, 'admin.role_changed', ctx.params.id, { role: body.role }, ctx.ip)
+    return json({ ok: true })
+  }))
+
+  router.get('/api/admin/campaigns', admin(async () => {
+    return json({ campaigns: app.db.all('SELECT * FROM ad_campaigns ORDER BY created_at DESC') })
+  }))
+
+  router.post('/api/admin/campaigns', admin(async (ctx) => {
+    if (!app.config.adsEnabled) {
+      throw new HttpError(403, 'Advertising is disabled. Set ADNOVA_ADS_ENABLED=1 to manage campaigns.')
+    }
+    const body = await ctx.body<{
+      name?: string
+      advertiser?: string
+      slot?: string
+      body?: string
+      url?: string
+      active?: boolean
+      budgetGbp?: number
+    }>()
+    if (!body.name || !body.body || !body.url) throw new HttpError(400, 'name, body and url are required')
+    const id = `camp_${randomUUID().slice(0, 10)}`
+    app.db.run(
+      `INSERT INTO ad_campaigns (id, name, advertiser, slot, body, url, active, budget_gbp, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      body.name,
+      String(body.advertiser ?? body.name),
+      String(body.slot ?? 'sidebar'),
+      body.body,
+      body.url,
+      body.active ? 1 : 0,
+      Number(body.budgetGbp ?? 0),
+      Date.now(),
+    )
+    app.audit(ctx.user.id, 'ads.campaign_created', id, { name: body.name }, ctx.ip)
+    return json({ ok: true, id }, { status: 201 })
+  }))
+
+  router.patch('/api/admin/campaigns/:id', admin(async (ctx) => {
+    if (!app.config.adsEnabled) throw new HttpError(403, 'Advertising is disabled')
+    const body = await ctx.body<{ active?: boolean }>()
+    app.db.run('UPDATE ad_campaigns SET active = ? WHERE id = ?', body.active ? 1 : 0, ctx.params.id)
+    return json({ ok: true })
+  }))
+
+  router.get('/api/admin/audit', admin(async () => {
+    return json({ logs: app.db.all('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200') })
+  }))
+
+  router.get('/api/admin/runs', admin(async () => {
+    return json({
+      runs: app.db.all(
+        `SELECT r.id, r.project_id, r.user_id, r.status, r.model, r.cost_usd, r.created_at, r.finished_at,
+                substr(r.task, 1, 120) AS task
+         FROM agent_runs r ORDER BY created_at DESC LIMIT 100`,
+      ),
+    })
+  }))
+
+  router.get('/api/templates', auth(async () => json({ templates: listTemplates() })))
+
+  return router
+}
+
+// ---------- helpers ----------
+
+interface ProjectRow {
+  id: string
+  owner_id: string
+  name: string
+  description: string
+  template: string
+  created_at: number
+  updated_at: number
+  archived: number
+}
+
+interface AdRow {
+  id: string
+  name: string
+  advertiser: string
+  slot: string
+  body: string
+  url: string
+  active: number
+  impressions: number
+  clicks: number
+}
+
+function resolveAuth(app: App, ctx: RequestContext): { user: User; viaToken: boolean } | null {
+  const header = ctx.req.headers.get('authorization')
+  if (header?.startsWith('Bearer ')) {
+    const resolved = app.auth.resolveApiToken(header.slice(7).trim())
+    if (resolved) return { user: resolved.user, viaToken: true }
+  }
+  const cookies = parseCookies(ctx.req.headers.get('cookie'))
+  const session = app.auth.resolveSession(cookies[SESSION_COOKIE])
+  if (session) return { user: session.user, viaToken: false }
+  return null
+}
+
+function loadProject(app: App, user: User, projectId: string): ProjectRow {
+  const row = app.db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', projectId)
+  if (!row) throw new HttpError(404, 'Project not found')
+  if (row.owner_id === user.id) return row
+  const member = app.db.get<{ role: string }>(
+    'SELECT role FROM project_members WHERE project_id = ? AND user_id = ?',
+    projectId,
+    user.id,
+  )
+  if (member) return row
+  if (user.role === 'admin') return row
+  throw new HttpError(403, 'You do not have access to this project')
+}
+
+function publicUser(user: User) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    plan: user.plan,
+    createdAt: user.created_at,
+  }
+}
+
+function sessionCookie(value: string, app: App): string {
+  const secure = app.config.publicUrl.startsWith('https://')
+  return [
+    `adnova_session=${value}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${app.config.sessionTtlHours * 3600}`,
+    secure ? 'Secure' : '',
+  ]
+    .filter(Boolean)
+    .join('; ')
+}
+
+async function listTree(
+  dir: string,
+  root: string,
+  depth: number,
+  skip: Set<string>,
+  level = 0,
+): Promise<Array<{ path: string; type: 'file' | 'dir'; size?: number }>> {
+  if (level >= depth) return []
+  const entries = await readdir(dir, { withFileTypes: true })
+  const out: Array<{ path: string; type: 'file' | 'dir'; size?: number }> = []
+  for (const entry of entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))) {
+    if (skip.has(entry.name)) continue
+    const full = join(dir, entry.name)
+    const rel = relative(root, full).replace(/\\/g, '/')
+    if (entry.isDirectory()) {
+      out.push({ path: rel, type: 'dir' })
+      out.push(...(await listTree(full, root, depth, skip, level + 1)))
+    } else {
+      const info = await stat(full).catch(() => null)
+      out.push({ path: rel, type: 'file', size: info?.size ?? 0 })
+    }
+    if (out.length > 3000) break
+  }
+  return out
+}
+
+async function buildProjectContext(app: App, projectId: string, extra?: string): Promise<string> {
+  const root = app.workspaces.rootFor(projectId).root
+  const parts: string[] = []
+  try {
+    const entries = await readdir(root, { withFileTypes: true })
+    const listing = entries
+      .filter((e) => !['node_modules', '.git'].includes(e.name))
+      .slice(0, 60)
+      .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
+      .join('\n')
+    parts.push(`Workspace top level:\n${listing}`)
+  } catch {
+    /* empty workspace */
+  }
+  for (const candidate of ['README.md', 'package.json', 'AGENTS.md', '.adnova-template']) {
+    const path = join(root, candidate)
+    if (existsSync(path)) {
+      const text = await readFile(path, 'utf8').catch(() => '')
+      if (text) parts.push(`${candidate}:\n${text.slice(0, 3000)}`)
+    }
+  }
+  if (extra) parts.push(`User supplied context:\n${extra.slice(0, 3000)}`)
+  return parts.join('\n\n').slice(0, 8000)
+}
+
+function hashUser(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 32)
+}
+
+function newLimit(limit: number, windowMs: number) {
+  const hits = new Map<string, number[]>()
+  return {
+    check(key: string) {
+      const now = Date.now()
+      const list = (hits.get(key) ?? []).filter((t) => now - t < windowMs)
+      if (list.length >= limit) {
+        return { ok: false, retryAfterSeconds: Math.ceil((windowMs - (now - (list[0] ?? now))) / 1000) }
+      }
+      list.push(now)
+      hits.set(key, list)
+      return { ok: true, retryAfterSeconds: 0 }
+    },
+  }
+}
+
+export { errorResponse, clientIp }

@@ -1,0 +1,283 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  AgentOrchestrator,
+  AgentRun,
+  EventBus,
+  LocalCommandRunner,
+  MockProvider,
+  ModelGateway,
+  defaultModelsFor,
+  type AgentEvent,
+} from '@adnova/core'
+
+let root: string
+let provider: MockProvider
+let gateway: ModelGateway
+
+beforeAll(async () => {
+  root = await mkdtemp(join(tmpdir(), 'adnova-agent-'))
+})
+
+afterAll(async () => {
+  await rm(root, { recursive: true, force: true })
+})
+
+function makeGateway(script: Parameters<typeof MockProvider.prototype.push>[0][] = []) {
+  provider = new MockProvider('mock', script)
+  const config = {
+    id: 'mock',
+    kind: 'mock' as const,
+    label: 'Mock',
+    baseUrl: 'mock://local',
+    enabled: true,
+    models: [{ name: 'mock-coder' }],
+  }
+  gateway = new ModelGateway({
+    models: defaultModelsFor(config),
+    providers: [provider],
+    spendLimitUsd: 0,
+  })
+  return gateway
+}
+
+describe('agent run loop', () => {
+  test('writes a file through a tool call and reports success', async () => {
+    const bus = new EventBus()
+    const events: AgentEvent[] = []
+    bus.subscribe((event) => events.push(event))
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Create hello.txt',
+      workspace: root,
+      gateway: makeGateway([
+        {
+          toolCalls: [
+            {
+              id: 'c1',
+              type: 'function',
+              function: { name: 'write_file', arguments: JSON.stringify({ path: 'hello.txt', content: 'hello adnova' }) },
+            },
+          ],
+        },
+        { text: 'Created hello.txt' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: root }),
+      bus,
+      autoApprove: true,
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('success')
+    expect(result.summary).toContain('Created hello.txt')
+    expect(await readFile(join(root, 'hello.txt'), 'utf8')).toBe('hello adnova')
+    expect(events.some((e) => e.type === 'tool_call')).toBe(true)
+    expect(events.some((e) => e.type === 'tool_result' && e.ok)).toBe(true)
+    expect(result.usage.totalTokens).toBeGreaterThan(0)
+  })
+
+  test('pauses for approval before overwriting and resumes when approved', async () => {
+    await writeFile(join(root, 'existing.txt'), 'original')
+    const bus = new EventBus()
+    const events: AgentEvent[] = []
+    bus.subscribe((event) => events.push(event))
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Overwrite existing.txt',
+      workspace: root,
+      gateway: makeGateway([
+        {
+          toolCalls: [
+            {
+              id: 'c2',
+              type: 'function',
+              function: { name: 'write_file', arguments: JSON.stringify({ path: 'existing.txt', content: 'replaced' }) },
+            },
+          ],
+        },
+        { text: 'Overwrote the file after approval' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: root }),
+      bus,
+    })
+
+    const pending = run.run()
+    // Wait for the approval request, then approve it.
+    const approval = await waitFor(events, 'approval_required')
+    expect(approval.type).toBe('approval_required')
+    expect(run.resolveApproval((approval as { callId: string }).callId, true)).toBe(true)
+    const result = await pending
+    expect(result.status).toBe('success')
+    expect(await readFile(join(root, 'existing.txt'), 'utf8')).toBe('replaced')
+  })
+
+  test('denies the write when approval is refused', async () => {
+    await writeFile(join(root, 'protected.txt'), 'keep me')
+    const bus = new EventBus()
+    const events: AgentEvent[] = []
+    bus.subscribe((event) => events.push(event))
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Overwrite protected.txt',
+      workspace: root,
+      gateway: makeGateway([
+        {
+          toolCalls: [
+            {
+              id: 'c3',
+              type: 'function',
+              function: { name: 'write_file', arguments: JSON.stringify({ path: 'protected.txt', content: 'nope' }) },
+            },
+          ],
+        },
+        { text: 'Could not write the file' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: root }),
+      bus,
+    })
+    const pending = run.run()
+    const approval = await waitFor(events, 'approval_required')
+    run.resolveApproval((approval as { callId: string }).callId, false)
+    await pending
+    expect(await readFile(join(root, 'protected.txt'), 'utf8')).toBe('keep me')
+  })
+
+  test('cancellation stops the run', async () => {
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'long task',
+      workspace: root,
+      gateway: makeGateway([{ text: 'working' }, { text: 'still working' }]),
+      runner: new LocalCommandRunner({ cwd: root }),
+    })
+    const pending = run.run()
+    run.cancel()
+    const result = await pending
+    expect(result.status).toBe('cancelled')
+  })
+
+  test('reports provider failures instead of pretending to succeed', async () => {
+    const failing = new MockProvider('failing')
+    failing.chat = async function* () {
+      throw new Error('provider offline')
+    }
+    const badGateway = new ModelGateway({
+      models: defaultModelsFor({
+        id: 'failing',
+        kind: 'mock',
+        label: 'Failing',
+        baseUrl: 'mock://x',
+        enabled: true,
+        models: [{ name: 'mock-coder' }],
+      }),
+      providers: [failing],
+      spendLimitUsd: 0,
+      maxRetries: 0,
+      sleep: async () => undefined,
+    })
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'do something',
+      workspace: root,
+      gateway: badGateway,
+      runner: new LocalCommandRunner({ cwd: root }),
+    })
+    const result = await run.run()
+    expect(result.status).toBe('failed')
+    expect(result.summary).toContain('provider offline')
+  })
+})
+
+describe('multi-agent orchestration', () => {
+  test('plans, runs subtasks and records usage', async () => {
+    const gateway = makeGateway([
+      // manager plan
+      {
+        text: JSON.stringify({
+          summary: 'Add a file and document it',
+          subtasks: [
+            { role: 'coding', title: 'Write file', instructions: 'Create notes.md', parallel: false },
+            { role: 'documentation', title: 'Document', instructions: 'Append details to notes.md', parallel: false },
+          ],
+        }),
+      },
+      // coding subtask
+      {
+        toolCalls: [
+          {
+            id: 't1',
+            type: 'function',
+            function: { name: 'write_file', arguments: JSON.stringify({ path: 'notes.md', content: '# Notes\n' }) },
+          },
+        ],
+      },
+      { text: 'wrote notes' },
+      // documentation subtask
+      { text: 'documented notes' },
+    ])
+    const bus = new EventBus()
+    const events: AgentEvent[] = []
+    bus.subscribe((event) => events.push(event))
+    const orchestrator = new AgentOrchestrator({
+      gateway,
+      runner: new LocalCommandRunner({ cwd: root }),
+      bus,
+      autoApprove: true,
+    })
+    const run = orchestrator.start({
+      projectId: 'prj_test123',
+      workspace: root,
+      task: 'Add notes',
+    })
+    const finished = await waitForRun(orchestrator, run.id)
+    expect(finished.status).toBe('success')
+    expect(finished.subtasks).toHaveLength(2)
+    expect(finished.subtasks.every((task) => task.status === 'success')).toBe(true)
+    expect(await readFile(join(root, 'notes.md'), 'utf8')).toContain('# Notes')
+    expect(events.some((event) => event.type === 'task_started')).toBe(true)
+    expect(events.filter((event) => event.type === 'run_finished')).toHaveLength(1)
+    // Sub-agent work is published under the parent run id so clients see it.
+    expect(events.some((event) => event.type === 'tool_call' && event.runId === run.id)).toBe(true)
+  })
+
+  test('falls back to a single coding task when planning output is unusable', async () => {
+    const gateway = makeGateway([{ text: 'I cannot produce JSON today' }, { text: 'done' }])
+    const orchestrator = new AgentOrchestrator({
+      gateway,
+      runner: new LocalCommandRunner({ cwd: root }),
+      autoApprove: true,
+    })
+    const run = orchestrator.start({ projectId: 'prj_x', workspace: root, task: 'tiny change' })
+    const finished = await waitForRun(orchestrator, run.id)
+    expect(finished.subtasks).toHaveLength(1)
+    expect(finished.subtasks[0]!.role).toBe('coding')
+  })
+})
+
+async function waitFor(events: AgentEvent[], type: string, timeoutMs = 4000): Promise<AgentEvent> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const found = events.find((event) => event.type === type)
+    if (found) return found
+    await Bun.sleep(10)
+  }
+  throw new Error(`Timed out waiting for event ${type}`)
+}
+
+async function waitForRun(
+  orchestrator: AgentOrchestrator,
+  runId: string,
+  timeoutMs = 8000,
+): Promise<NonNullable<ReturnType<AgentOrchestrator['getRun']>>> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const run = orchestrator.getRun(runId)
+    if (run && ['success', 'failed', 'cancelled'].includes(run.status)) return run
+    await Bun.sleep(15)
+  }
+  throw new Error('Timed out waiting for the orchestrated run')
+}

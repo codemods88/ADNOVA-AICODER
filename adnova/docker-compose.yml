@@ -1,0 +1,36 @@
+services:
+  adnova:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: adnova/aicoder:0.1.0
+    container_name: adnova
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4310:4310"
+    environment:
+      PORT: "4310"
+      HOST: "0.0.0.0"
+      ADNOVA_PUBLIC_URL: ${ADNOVA_PUBLIC_URL:-http://localhost:4310}
+      ADNOVA_DATA_DIR: /data
+      ADNOVA_SANDBOX: ${ADNOVA_SANDBOX:-local}
+      ADNOVA_ALLOW_REGISTRATION: ${ADNOVA_ALLOW_REGISTRATION:-1}
+      ADNOVA_SPEND_LIMIT_USD: ${ADNOVA_SPEND_LIMIT_USD:-0}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODELS: ${OLLAMA_MODELS:-qwen2.5-coder:7b}
+      ADNOVA_SECRET_KEY: ${ADNOVA_SECRET_KEY:-}
+    volumes:
+      - adnova-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:4310/api/health'); process.exit(r.ok?0:1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  adnova-data:

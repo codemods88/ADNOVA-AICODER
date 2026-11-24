@@ -1,0 +1,195 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { LocalCommandRunner, ToolRegistry, type ToolCall, type ToolHost } from '@adnova/core'
+
+let root: string
+const registry = new ToolRegistry()
+
+beforeAll(async () => {
+  root = await mkdtemp(join(tmpdir(), 'adnova-tools-'))
+  await writeFile(join(root, 'README.md'), '# Demo\n\nhello world\n')
+  await mkdir(join(root, 'src'), { recursive: true })
+  await writeFile(join(root, 'src', 'index.ts'), 'export const value = 1\n')
+})
+
+afterAll(async () => {
+  await rm(root, { recursive: true, force: true })
+})
+
+function call(name: string, args: Record<string, unknown>, id = 'call_1'): ToolCall {
+  return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } }
+}
+
+function host(overrides: Partial<ToolHost> = {}): ToolHost {
+  return {
+    workspace: root,
+    runner: new LocalCommandRunner({ cwd: root, env: { PATH: process.env.PATH ?? '' } }),
+    requestApproval: async () => true,
+    ...overrides,
+  }
+}
+
+describe('filesystem tools', () => {
+  test('lists files with a directory structure', async () => {
+    const result = await registry.execute(call('list_files', { path: '.', depth: 2 }), host())
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('README.md')
+    expect(result.output).toContain('src/')
+    expect(result.output).toContain('src/index.ts')
+  })
+
+  test('reads and writes files', async () => {
+    const write = await registry.execute(
+      call('write_file', { path: 'src/new.ts', content: 'export const x = 2\n' }),
+      host(),
+    )
+    expect(write.ok).toBe(true)
+    const read = await registry.execute(call('read_file', { path: 'src/new.ts' }), host())
+    expect(read.output).toContain('export const x = 2')
+
+    const file = await readFile(join(root, 'src', 'new.ts'), 'utf8')
+    expect(file).toContain('x = 2')
+  })
+
+  test('returns a line range when asked', async () => {
+    await writeFile(join(root, 'lines.txt'), 'one\ntwo\nthree\nfour\n')
+    const result = await registry.execute(
+      call('read_file', { path: 'lines.txt', startLine: 2, endLine: 3 }),
+      host(),
+    )
+    expect(result.output).toBe('two\nthree')
+  })
+
+  test('replaces a unique snippet and rejects ambiguous ones', async () => {
+    await writeFile(join(root, 'replace.txt'), 'alpha\nbeta\ngamma\n')
+    const ok = await registry.execute(
+      call('replace_in_file', { path: 'replace.txt', search: 'beta', replace: 'BETA' }),
+      host(),
+    )
+    expect(ok.ok).toBe(true)
+    expect(await readFile(join(root, 'replace.txt'), 'utf8')).toContain('BETA')
+
+    await writeFile(join(root, 'dupes.txt'), 'same\nsame\n')
+    const ambiguous = await registry.execute(
+      call('replace_in_file', { path: 'dupes.txt', search: 'same', replace: 'diff' }),
+      host(),
+    )
+    expect(ambiguous.ok).toBe(false)
+    expect(ambiguous.output).toContain('appears 2 times')
+  })
+
+  test('blocks path traversal', async () => {
+    const result = await registry.execute(call('read_file', { path: '../../etc/passwd' }), host())
+    expect(result.ok).toBe(false)
+    expect(result.blocked).toBe(true)
+    expect(result.output).toContain('escapes the workspace')
+  })
+
+  test('refuses to write credentials into a project', async () => {
+    const result = await registry.execute(
+      call('write_file', { path: 'config.ts', content: 'export const key = "sk-abcdefghijklmnopqrstuvwxyz0123"' }),
+      host(),
+    )
+    expect(result.ok).toBe(false)
+    expect(result.blocked).toBe(true)
+    expect(result.output).toContain('Refusing')
+    await expect(stat(join(root, 'config.ts'))).rejects.toBeDefined()
+  })
+
+  test('requires approval before overwriting an existing file', async () => {
+    let asked = false
+    const denied = await registry.execute(
+      call('write_file', { path: 'README.md', content: 'overwritten' }),
+      host({
+        requestApproval: async () => {
+          asked = true
+          return false
+        },
+      }),
+    )
+    expect(asked).toBe(true)
+    expect(denied.denied).toBe(true)
+    expect(await readFile(join(root, 'README.md'), 'utf8')).toContain('hello world')
+  })
+
+  test('deletes only after approval', async () => {
+    await writeFile(join(root, 'temp.txt'), 'x')
+    const denied = await registry.execute(
+      call('delete_file', { path: 'temp.txt' }),
+      host({ requestApproval: async () => false }),
+    )
+    expect(denied.denied).toBe(true)
+    expect((await stat(join(root, 'temp.txt'))).isFile()).toBe(true)
+
+    const approved = await registry.execute(call('delete_file', { path: 'temp.txt' }), host())
+    expect(approved.ok).toBe(true)
+    await expect(stat(join(root, 'temp.txt'))).rejects.toBeDefined()
+  })
+})
+
+describe('command execution', () => {
+  test('runs a command inside the workspace and reports the exit code', async () => {
+    const result = await registry.execute(call('run_command', { command: 'echo adnova-ok && pwd' }), host())
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('adnova-ok')
+    expect(result.output).toContain(root)
+    expect(result.output).toContain('exit=0')
+  })
+
+  test('reports a non-zero exit code without throwing', async () => {
+    const result = await registry.execute(call('run_command', { command: 'exit 3' }), host())
+    expect(result.ok).toBe(false)
+    expect(result.output).toContain('exit=3')
+  })
+
+  test('asks for approval before a risky command and honours denial', async () => {
+    const reasons: string[] = []
+    const result = await registry.execute(
+      call('run_command', { command: 'rm -rf src' }),
+      host({
+        requestApproval: async (request) => {
+          reasons.push(request.reason)
+          return false
+        },
+      }),
+    )
+    expect(reasons.length).toBe(1)
+    expect(reasons[0]).toContain('approval')
+    expect(result.denied).toBe(true)
+    expect((await stat(join(root, 'src'))).isDirectory()).toBe(true)
+  })
+
+  test('blocks destructive host commands outright', async () => {
+    const result = await registry.execute(call('run_command', { command: 'mkfs.ext4 /dev/sda' }), host())
+    expect(result.ok).toBe(false)
+    expect(result.blocked).toBe(true)
+  })
+
+  test('searches file contents', async () => {
+    const result = await registry.execute(call('search', { pattern: 'hello world' }), host())
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('README.md')
+  })
+})
+
+describe('git tool', () => {
+  test('initialises and commits through the tool boundary', async () => {
+    const init = await registry.execute(call('git', { args: 'init -b main' }), host())
+    expect(init.ok).toBe(true)
+    await registry.execute(call('git', { args: 'add -A' }), host())
+    const commit = await registry.execute(
+      call('git', { args: 'commit -m "initial commit" -c user.name=Test -c user.email=test@example.com' }),
+      host(),
+    )
+    // `git commit` rejects -c after the subcommand; use a working invocation.
+    const proper = await registry.execute(
+      call('git', { args: '-c user.name=Test -c user.email=test@example.com commit -m "initial commit"' }),
+      host(),
+    )
+    expect(commit.ok || proper.ok).toBe(true)
+    const status = await registry.execute(call('git', { args: 'status --porcelain' }), host())
+    expect(status.ok).toBe(true)
+  })
+})

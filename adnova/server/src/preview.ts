@@ -1,0 +1,280 @@
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { scrubEnv } from '@adnova/core'
+import type { WorkspaceManager } from './workspace'
+
+export interface PreviewState {
+  projectId: string
+  port: number
+  url: string
+  command: string
+  status: 'starting' | 'running' | 'stopped' | 'failed'
+  logs: string[]
+  startedAt: number
+  error?: string
+}
+
+const LOG_LIMIT = 200
+
+/**
+ * Starts the project's own dev server on an isolated loopback port and proxies
+ * it through the authenticated application origin. The port is never exposed
+ * publicly: only /api/projects/:id/preview/* reaches it.
+ */
+export class PreviewManager {
+  private sessions = new Map<string, PreviewState>()
+  private processes = new Map<string, ReturnType<typeof Bun.spawn>>()
+  private staticServers = new Map<string, ReturnType<typeof Bun.serve>>()
+
+  constructor(private workspaces: WorkspaceManager) {}
+
+  get(projectId: string): PreviewState | undefined {
+    return this.sessions.get(projectId)
+  }
+
+  private log(projectId: string, chunk: string): void {
+    const state = this.sessions.get(projectId)
+    if (!state) return
+    for (const line of chunk.split('\n').filter(Boolean)) {
+      state.logs.push(line.slice(0, 500))
+    }
+    if (state.logs.length > LOG_LIMIT) state.logs.splice(0, state.logs.length - LOG_LIMIT)
+  }
+
+  async start(projectId: string): Promise<PreviewState> {
+    const existing = this.sessions.get(projectId)
+    if (existing && existing.status === 'running') return existing
+    await this.stop(projectId)
+
+    const workspace = this.workspaces.rootFor(projectId)
+    const port = await freePort()
+    const command = await detectCommand(workspace.root)
+    const state: PreviewState = {
+      projectId,
+      port,
+      url: `/api/projects/${projectId}/preview/`,
+      command: command.description,
+      status: 'starting',
+      logs: [],
+      startedAt: Date.now(),
+    }
+    this.sessions.set(projectId, state)
+
+    try {
+      if (command.kind === 'static') {
+        const root = workspace.root
+        const server = Bun.serve({
+          port,
+          hostname: '127.0.0.1',
+          async fetch(req) {
+            const url = new URL(req.url)
+            let path = decodeURIComponent(url.pathname)
+            if (path.endsWith('/')) path += 'index.html'
+            const candidate = join(root, path)
+            if (!candidate.startsWith(root)) return new Response('Forbidden', { status: 403 })
+            if (existsSync(candidate)) {
+              return new Response(Bun.file(candidate))
+            }
+            const index = join(root, 'index.html')
+            if (existsSync(index)) return new Response(Bun.file(index))
+            return new Response('Not found', { status: 404 })
+          },
+        })
+        this.staticServers.set(projectId, server)
+        state.status = 'running'
+        this.log(projectId, `Static preview serving ${workspace.root} on 127.0.0.1:${port}`)
+        return state
+      }
+
+      if (!command.argv) {
+        state.status = 'failed'
+        state.error = 'No package.json dev/start script and no index.html to serve.'
+        return state
+      }
+
+      const proc = Bun.spawn(command.argv, {
+        cwd: workspace.root,
+        env: {
+          ...scrubEnv(process.env),
+          PORT: String(port),
+          HOST: '0.0.0.0',
+          BROWSER: 'none',
+          CI: '1',
+          FORCE_COLOR: '0',
+        } as Record<string, string>,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      this.processes.set(projectId, proc)
+      void pump(proc.stdout, (chunk) => this.log(projectId, chunk))
+      void pump(proc.stderr, (chunk) => this.log(projectId, chunk))
+      void proc.exited.then((code) => {
+        const current = this.sessions.get(projectId)
+        if (current && current.status === 'running') {
+          current.status = code === 0 ? 'stopped' : 'failed'
+          if (code !== 0) current.error = `Dev server exited with code ${code}`
+        }
+      })
+
+      const ready = await waitForHttp(port, 45_000)
+      if (!ready) {
+        state.status = 'failed'
+        state.error =
+          state.logs.slice(-6).join('\n') ||
+          'The dev server did not respond within 45 seconds. Check the preview logs.'
+        await this.stop(projectId)
+        this.sessions.set(projectId, state)
+        return state
+      }
+      state.status = 'running'
+      return state
+    } catch (err) {
+      state.status = 'failed'
+      state.error = err instanceof Error ? err.message : String(err)
+      return state
+    }
+  }
+
+  async stop(projectId: string): Promise<void> {
+    const proc = this.processes.get(projectId)
+    if (proc) {
+      try {
+        proc.kill('SIGTERM')
+        setTimeout(() => {
+          try {
+            proc.kill('SIGKILL')
+          } catch {
+            /* already gone */
+          }
+        }, 1500)
+      } catch {
+        /* already gone */
+      }
+      this.processes.delete(projectId)
+    }
+    const server = this.staticServers.get(projectId)
+    if (server) {
+      server.stop(true)
+      this.staticServers.delete(projectId)
+    }
+    const state = this.sessions.get(projectId)
+    if (state && state.status !== 'failed') {
+      state.status = 'stopped'
+    }
+  }
+
+  async restart(projectId: string): Promise<PreviewState> {
+    await this.stop(projectId)
+    return this.start(projectId)
+  }
+
+  async proxy(projectId: string, path: string, req: Request): Promise<Response> {
+    const state = this.sessions.get(projectId)
+    if (!state || state.status !== 'running') {
+      return new Response('Preview is not running. Start the preview first.', { status: 409 })
+    }
+    const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}`
+    const headers = new Headers()
+    req.headers.forEach((value, key) => {
+      if (['host', 'cookie', 'authorization', 'connection', 'accept-encoding'].includes(key.toLowerCase())) return
+      if (key.toLowerCase().startsWith('x-adnova')) return
+      headers.set(key, value)
+    })
+    try {
+      const upstream = await fetch(target, {
+        method: req.method,
+        headers,
+        body: ['GET', 'HEAD'].includes(req.method) ? undefined : req.body,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(30_000),
+      })
+      const outHeaders = new Headers(upstream.headers)
+      outHeaders.delete('content-encoding')
+      outHeaders.delete('content-length')
+      outHeaders.delete('transfer-encoding')
+      outHeaders.set('cache-control', 'no-store')
+      return new Response(upstream.body, { status: upstream.status, headers: outHeaders })
+    } catch (err) {
+      return new Response(
+        `Preview proxy error: ${err instanceof Error ? err.message : String(err)}`,
+        { status: 502 },
+      )
+    }
+  }
+}
+
+async function pump(
+  stream: ReadableStream<Uint8Array> | null,
+  onChunk: (text: string) => void,
+): Promise<void> {
+  if (!stream) return
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      onChunk(decoder.decode(value, { stream: true }))
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+async function freePort(): Promise<number> {
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('') })
+  const port = server.port ?? 0
+  server.stop(true)
+  return port
+}
+
+async function waitForHttp(port: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/`, {
+        signal: AbortSignal.timeout(2000),
+      })
+      if (res.status < 500) return true
+    } catch {
+      /* not up yet */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 700))
+  }
+  return false
+}
+
+async function detectCommand(
+  root: string,
+): Promise<{ kind: 'static' | 'script' | 'none'; description: string; argv?: string[] }> {
+  const pkgPath = join(root, 'package.json')
+  if (existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
+      const script = pkg.scripts?.dev ? 'dev' : pkg.scripts?.start ? 'start' : null
+      if (script) {
+        const manager = existsSync(join(root, 'bun.lock')) || existsSync(join(root, 'bun.lockb'))
+          ? 'bun'
+          : existsSync(join(root, 'pnpm-lock.yaml'))
+            ? 'pnpm'
+            : existsSync(join(root, 'yarn.lock'))
+              ? 'yarn'
+              : existsSync(join(root, 'package-lock.json'))
+                ? 'npm'
+                : 'bun'
+        return {
+          kind: 'script',
+          description: `${manager} run ${script}`,
+          argv: [manager, 'run', script],
+        }
+      }
+    } catch {
+      /* malformed package.json — fall through to static */
+    }
+  }
+  if (existsSync(join(root, 'index.html'))) {
+    return { kind: 'static', description: 'static files' }
+  }
+  return { kind: 'none', description: 'no dev server' }
+}
