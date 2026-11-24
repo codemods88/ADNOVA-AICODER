@@ -76,8 +76,19 @@ First working release of the independent AD NOVA platform, built on a fork of
 
 - Desktop shell run headlessly (Xvfb, virtual display, no root): window, bundled server, client
   render, registration and dashboard load. Procedure and caveats in DEVELOPMENT_STATUS.md.
+- Real Vite 5 project previewed end to end: dev script started, port detected from the server's
+  own banner, module graph served through the authenticated proxy, app rendered in the IDE.
 
 ### Fixed during development
+
+- Preview ignored dev servers that choose their own port: Vite and Next print the port they bound,
+  which is now detected from their output (ANSI colour codes stripped) instead of assuming `PORT`
+  was honoured.
+- Preview showed a blank app for Vite/Next because root-absolute asset URLs escaped the preview
+  prefix; text responses are now rewritten to stay under `/api/projects/:id/preview/`.
+- A dev script that crashed made the preview wait the full 45-second readiness timeout; it now
+  fails immediately with the process exit code and the captured log tail.
+- Preview proxy dropped query strings.
 - Router wildcard segments were treated as literals, so preview proxying returned 404.
 - Optional trailing slashes made the preview state endpoint shadow the proxy; routing is now
   exact.

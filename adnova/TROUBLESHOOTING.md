@@ -106,8 +106,15 @@ The preview panel shows the server's last lines. Frequent causes: dependencies n
 `HOST`.
 
 **Preview loads a blank page**
-Open the preview logs; a 404 from the dev server usually means the framework's base path differs.
-Static previews serve `index.html` from the workspace root.
+Open the preview logs. Static previews serve `index.html` from the workspace root. For dev servers,
+AD NOVA rewrites root-absolute asset URLs (`/main.js`, `/@vite/client`) to stay under
+`/api/projects/:id/preview/`; if a framework emits assets from an absolute origin or a base path of
+its own (`base: '/sub/'` in Vite), set it to `./` or `/`. A 404 in the logs points at the missing
+file.
+
+**Vite/Next prints a different port than the one allocated**
+That is expected: frameworks ignore `PORT`. AD NOVA reads the port from the server's own banner
+(Vite `Local:`, Next `ready … url:`) and proxies that, which is why the panel shows the real port.
 
 **Changes do not appear**
 WebSocket HMR is not proxied. Use the refresh button in the preview toolbar (or restart the

@@ -16,6 +16,13 @@ export interface PreviewState {
 }
 
 const LOG_LIMIT = 200
+// CSI colour sequences and OSC links: Vite, Next and friends colourise their
+// startup banner, which breaks naive URL parsing ("localhost:\x1b[1m5173").
+const ANSI_PATTERN = /\u001b\[[0-9;]*[A-Za-z]|\u001b\][^\u0007]*\u0007/g
+
+export function stripAnsi(value: string): string {
+  return value.replace(ANSI_PATTERN, '')
+}
 
 /**
  * Starts the project's own dev server on an isolated loopback port and proxies
@@ -36,8 +43,15 @@ export class PreviewManager {
   private log(projectId: string, chunk: string): void {
     const state = this.sessions.get(projectId)
     if (!state) return
-    for (const line of chunk.split('\n').filter(Boolean)) {
+    for (const raw of chunk.split('\n').filter(Boolean)) {
+      const line = stripAnsi(raw)
       state.logs.push(line.slice(0, 500))
+      // Frameworks such as Vite and Next ignore PORT and print the port they
+      // actually bound. Trust that over the port we asked for.
+      if (state.status === 'starting') {
+        const detected = detectPortFromLine(line)
+        if (detected && detected !== state.port) state.port = detected
+      }
     }
     if (state.logs.length > LOG_LIMIT) state.logs.splice(0, state.logs.length - LOG_LIMIT)
   }
@@ -101,6 +115,7 @@ export class PreviewManager {
           HOST: '0.0.0.0',
           BROWSER: 'none',
           CI: '1',
+          NO_COLOR: '1',
           FORCE_COLOR: '0',
         } as Record<string, string>,
         stdout: 'pipe',
@@ -109,7 +124,9 @@ export class PreviewManager {
       this.processes.set(projectId, proc)
       void pump(proc.stdout, (chunk) => this.log(projectId, chunk))
       void pump(proc.stderr, (chunk) => this.log(projectId, chunk))
+      let exitedWith: number | null = null
       void proc.exited.then((code) => {
+        exitedWith = code
         const current = this.sessions.get(projectId)
         if (current && current.status === 'running') {
           current.status = code === 0 ? 'stopped' : 'failed'
@@ -117,13 +134,17 @@ export class PreviewManager {
         }
       })
 
-      const ready = await waitForHttp(port, 45_000)
+      const ready = await waitForHttp(() => state.port, 45_000, () => exitedWith !== null)
       if (!ready) {
         state.status = 'failed'
+        // A dead process must not make the UI wait for the full timeout.
         state.error =
-          state.logs.slice(-6).join('\n') ||
-          'The dev server did not respond within 45 seconds. Check the preview logs.'
+          (exitedWith !== null
+            ? `The dev server exited (code ${exitedWith}) before it started listening.\n`
+            : 'The dev server did not respond within 45 seconds. Check the preview logs.\n') +
+          state.logs.slice(-6).join('\n')
         await this.stop(projectId)
+        state.status = 'failed'
         this.sessions.set(projectId, state)
         return state
       }
@@ -174,7 +195,14 @@ export class PreviewManager {
     if (!state || state.status !== 'running') {
       return new Response('Preview is not running. Start the preview first.', { status: 409 })
     }
-    const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}`
+    // Keep the query string: Vite and friends rely on it for module transforms.
+    let search = ''
+    try {
+      search = new URL(req.url).search
+    } catch {
+      /* relative URL */
+    }
+    const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}${search}`
     const headers = new Headers()
     req.headers.forEach((value, key) => {
       if (['host', 'cookie', 'authorization', 'connection', 'accept-encoding'].includes(key.toLowerCase())) return
@@ -194,6 +222,26 @@ export class PreviewManager {
       outHeaders.delete('content-length')
       outHeaders.delete('transfer-encoding')
       outHeaders.set('cache-control', 'no-store')
+
+      // Dev servers emit root-absolute URLs (/main.js, /@vite/client, /src/App.jsx).
+      // Behind /api/projects/:id/preview/ those would resolve to the application
+      // origin instead, so text responses are rewritten to stay inside the proxy.
+      const contentType = (upstream.headers.get('content-type') ?? '').toLowerCase()
+      const textish =
+        contentType.includes('text/html') ||
+        contentType.includes('javascript') ||
+        contentType.includes('text/css') ||
+        contentType.includes('application/json') ||
+        contentType.includes('text/plain') ||
+        contentType.includes('source-map')
+      if (textish && req.method !== 'HEAD') {
+        const body = await upstream.text()
+        const prefix = `/api/projects/${projectId}/preview/`
+        return new Response(rewriteAbsoluteUrls(body, prefix), {
+          status: upstream.status,
+          headers: outHeaders,
+        })
+      }
       return new Response(upstream.body, { status: upstream.status, headers: outHeaders })
     } catch (err) {
       return new Response(
@@ -229,20 +277,57 @@ async function freePort(): Promise<number> {
   return port
 }
 
-async function waitForHttp(port: number, timeoutMs: number): Promise<boolean> {
+async function waitForHttp(
+  currentPort: () => number,
+  timeoutMs: number,
+  hasExited: () => boolean = () => false,
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    if (hasExited()) return false
+    const port = currentPort()
     try {
       const res = await fetch(`http://127.0.0.1:${port}/`, {
         signal: AbortSignal.timeout(2000),
       })
       if (res.status < 500) return true
     } catch {
-      /* not up yet */
+      /* not up yet, or the log told us about a new port */
     }
-    await new Promise((resolve) => setTimeout(resolve, 700))
+    await new Promise((resolve) => setTimeout(resolve, 500))
   }
   return false
+}
+
+/**
+ * Extracts the port a dev server announced, e.g.
+ *   Vite:  "  Local:   http://localhost:5173/"
+ *   Next:  "- ready started server on 0.0.0.0:3000, url: http://localhost:3000"
+ *   other: "listening on http://127.0.0.1:8080"
+ * Only loopback hostnames count, so a LAN address or an HMR socket port in the
+ * same line cannot hijack the preview.
+ */
+/**
+ * Rewrites root-relative references so a proxied dev server keeps its assets
+ * under the preview prefix. Only attribute values, import specifiers and CSS
+ * url() are touched; protocol-relative "//host" URLs are left alone.
+ */
+export function rewriteAbsoluteUrls(body: string, prefix: string): string {
+  return body
+    .replace(/(\b(?:src|href)\s*=\s*["'])\/(?!\/)/g, `$1${prefix}`)
+    .replace(/(\bfrom\s*["'])\/(?!\/)/g, `$1${prefix}`)
+    .replace(/(\bimport\s*\(\s*["'])\/(?!\/)/g, `$1${prefix}`)
+    .replace(/(\bimport\s+["'])\/(?!\/)/g, `$1${prefix}`)
+    .replace(/(url\(\s*["']?)\/(?!\/)/g, `$1${prefix}`)
+}
+
+export function detectPortFromLine(rawLine: string): number | null {
+  const line = stripAnsi(rawLine)
+  const match = line.match(/(?:https?:\/\/)?(?:localhost|127\.0\.0\.1):(\d{2,5})\b/)
+  if (!match) return null
+  const port = Number(match[1])
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null
+  return port
 }
 
 async function detectCommand(

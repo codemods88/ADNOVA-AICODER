@@ -17,7 +17,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | F | Multi-agent orchestration | **Complete** | Manager planning (with deterministic fallback), 11 specialists, parallel read-only tasks, sequential writers, conflict protection, progress events, cancellation. |
 | G | Working integrated terminal | **Complete** | WebSocket + PTY (`script`), real shell in the workspace, verified in browser and via the API tests. Resize/job control depend on the PTY backend. |
 | H | Working code editor | **Complete** | Monaco bundled locally, tabs, dirty state, save with conflict detection, diff viewer, language detection. |
-| I | Real-time development preview | **Complete with one gap** | Static and dev-server projects start on isolated loopback ports and are proxied through the authenticated origin; verified for a static project in tests and in the browser. WebSocket HMR is not proxied, so refresh is explicit. |
+| I | Real-time development preview | **Complete with one gap** | Static projects and real dev servers both verified. A Vite 5 project (`vite --host 0.0.0.0`, which ignores `PORT`) was started, its announced port 5173 detected, and its app rendered inside the IDE. Automated tests cover Node servers honouring `PORT`, servers that choose their own port, absolute-URL rewriting, query strings and fast failure. WebSocket HMR is not proxied, so refresh is explicit. |
 | J | Secure project execution | **Partial** | Path confinement, command policy, approvals, env scrubbing, `prlimit` caps, secret refusal. Docker sandbox mode is implemented but **not verified** (no Docker daemon). Local mode is not a security boundary against a determined host-level attacker. |
 | K | Git integration | **Complete** | Init/status/diff/log/branch/commit/revert through the UI and API; push deliberately excluded from the API and approval-gated at the agent level. |
 | L | Usage and cost tracking | **Complete** | Per-run token accounting, cost estimation, per-user/model/day summaries, spend cap enforcement, daily plan limits, admin overview. |
@@ -51,6 +51,10 @@ Commands actually run (Bun 1.4.5, Ubuntu 24.04, 3 GB RAM):
   completed; static preview started and rendered inside the IDE iframe (browser screenshot
   captured).
 - `adnova doctor`-equivalent checks exercised through provider health endpoints.
+- **Dev-server preview:** a real Vite 5.4 project was created in a workspace, `bun install` run,
+  preview started (`bun run dev`), port 5173 detected from Vite's ANSI-coloured banner, and the app
+  rendered inside the IDE iframe (screenshot captured). Proxy rewrote Vite's root-absolute asset
+  URLs so `/@vite/client` and `/main.js` load through `/api/projects/:id/preview/`.
 - **Desktop shell (Electron 33.2.1):** installed, launched under Xvfb on a virtual display, window
   created, bundled Bun server healthy, client rendered, registration returned 201 and the Projects
   dashboard loaded after reload. Two packaging bugs found and fixed in the process (see below).
@@ -101,9 +105,9 @@ menus on Windows/macOS, and any interaction beyond registration, dashboard load 
    the shell itself was run and verified as described above.
 5. **Multi-user load.** Concurrency limits and rate limiting are implemented but only exercised
    with two accounts and sequential runs.
-6. **Preview for Vite/Node templates.** Only the static preview path was exercised end to end. The
-   script-detection and readiness logic is implemented and unit-reasoned but not run against a
-   real Vite dev server in this environment.
+6. **Preview hot reload.** A Vite dev server renders and serves its module graph through the proxy,
+   but the HMR WebSocket is not forwarded, so edits need the refresh button. A production build
+   (`vite build`) and Next.js previews were not exercised here.
 7. **Email, payments, ad network.** None configured, by design.
 
 ## Deliberate deviations from the brief
@@ -120,8 +124,9 @@ menus on Windows/macOS, and any interaction beyond registration, dashboard load 
 
 - The deterministic provider echoes the prompt (including injected project context) as its answer.
   It exists for tests/demos and performs no inference; use a real model for evaluation.
-- Preview proxy drops query strings (cache-busting is achieved by remounting the iframe) and does
-  not forward WebSocket upgrades.
+- Preview proxy does not forward WebSocket upgrades, so framework HMR does not work inside the
+  preview; refresh is manual. Query strings are forwarded, but HTML/JS bodies are rewritten to keep
+  root-absolute asset URLs inside the proxy, which can alter source maps used by devtools.
 - Run pause takes effect between model steps, not mid-stream.
 - Agent cancellation kills the model stream but a child process that ignores SIGTERM may outlive
   it until its timeout.

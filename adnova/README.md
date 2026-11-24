@@ -21,7 +21,7 @@ subscription or API spend**.
 | Manager + 11 specialist agent roles (12 total) | Working |
 | Local model gateway (Ollama, OpenAI-compatible, Anthropic, deterministic test provider) | Working |
 | Token accounting, cost estimation, hard spending cap (default $0) | Working |
-| Live preview: starts the project's dev server, proxies it on an isolated loopback port | Working |
+| Live preview: starts the project's dev server, proxies it on an isolated loopback port | Working — static sites and real dev servers (Vite 5 verified end to end) |
 | Git: init, status, diff, log, branch, commit, revert | Working |
 | Accounts, sessions, API tokens, roles, audit log, rate limiting, CSRF | Working |
 | Approval gates for destructive commands and overwrites | Working |
