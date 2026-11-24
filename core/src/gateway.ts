@@ -154,8 +154,21 @@ export class ModelGateway {
   }
 
   private resolveBudget(request: GatewayRequest): BudgetSnapshot | undefined {
-    if (!request.userId) return request.budget
-    return this.options.budgetFor?.(request.userId) ?? request.budget
+    const resolved = request.userId ? this.options.budgetFor?.(request.userId) : undefined
+    const fallback = request.budget
+    if (!resolved) return fallback
+    if (!fallback) return resolved
+    // The ledger records spend when a run ends; a caller that tracks its own
+    // in-flight cost can report more than the ledger. Use the higher figure so
+    // soft landing and the hard stop see spend the moment it happens.
+    return {
+      ...resolved,
+      spentUsd: Math.max(resolved.spentUsd, fallback.spentUsd),
+      dailySpentUsd:
+        (resolved.dailyLimitUsd ?? 0) > 0 || (fallback.dailyLimitUsd ?? 0) > 0
+          ? Math.max(resolved.dailySpentUsd ?? 0, fallback.dailySpentUsd ?? 0)
+          : undefined,
+    }
   }
 
   /** Highest share of either window already spent, as a percentage. */

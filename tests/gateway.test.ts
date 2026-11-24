@@ -5,6 +5,7 @@ import {
   OpenAiCompatibleProvider,
   OllamaProvider,
   defaultModelsFor,
+  loadConfig,
   unpricedPaidModels,
   type ModelInfo,
   type ProviderConfig,
@@ -405,7 +406,16 @@ describe('per-run budget', () => {
 })
 
 describe('budget soft landing', () => {
-  function dualModelGateway(softLimitPercent?: number) {
+  test('accepts a valid threshold and clamps invalid values to the default', () => {
+    expect(loadConfig({ ADNOVA_BUDGET_SOFT_LIMIT_PERCENT: '80' }).budgetSoftLimitPercent).toBe(80)
+    expect(loadConfig({ ADNOVA_BUDGET_SOFT_LIMIT_PERCENT: '0' }).budgetSoftLimitPercent).toBe(95)
+    expect(loadConfig({ ADNOVA_BUDGET_SOFT_LIMIT_PERCENT: 'nope' }).budgetSoftLimitPercent).toBe(95)
+    expect(loadConfig({}).budgetSoftLimitPercent).toBe(95)
+  })
+  function dualModelGateway(
+    softLimitPercent?: number,
+    budgetFor?: (userId: string) => { limitUsd: number; spentUsd: number },
+  ) {
     const provider = new OpenAiCompatibleProvider({
       id: 'fake',
       kind: 'openai',
@@ -445,6 +455,7 @@ describe('budget soft landing', () => {
       retryDelayMs: 1,
       sleep: async () => undefined,
       softLimitPercent,
+      budgetFor,
     })
   }
 
@@ -461,6 +472,24 @@ describe('budget soft landing', () => {
     }
     expect(ids).toContain('fake:free-model')
     expect(ids).not.toContain('fake:fake-model')
+    expect(lastPayload.model).toBe('free-model')
+  })
+
+  test('uses a run\'s in-flight spend even when the ledger reports less', async () => {
+    mode = 'text'
+    // The ledger only records spend when a run finishes; the runtime reports
+    // this run's own accrued cost, which must trigger soft landing too.
+    const gateway = dualModelGateway(undefined, () => ({ limitUsd: 100, spentUsd: 90 }))
+    const ids: string[] = []
+    for await (const chunk of gateway.stream({
+      model: 'fake:fake-model',
+      userId: 'u1',
+      budget: { limitUsd: 100, spentUsd: 96 },
+      messages: [{ role: 'user', content: 'hello' }],
+    })) {
+      if (chunk.modelId) ids.push(chunk.modelId)
+    }
+    expect(ids).toContain('fake:free-model')
     expect(lastPayload.model).toBe('free-model')
   })
 

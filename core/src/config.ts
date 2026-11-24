@@ -23,6 +23,11 @@ export interface AppConfig {
   githubApiBase: string
 }
 
+function softLimitPercent(raw: string | undefined): number {
+  const value = Number(raw ?? 95)
+  return Number.isFinite(value) && value > 0 && value <= 100 ? value : 95
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const dataDir = resolve(env.ADNOVA_DATA_DIR ?? join(process.cwd(), '.adnova'))
   const port = Number(env.PORT ?? 4310)
@@ -32,7 +37,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     port,
     publicUrl: env.ADNOVA_PUBLIC_URL ?? `http://localhost:${port}`,
     spendLimitUsd: Number(env.ADNOVA_SPEND_LIMIT_USD ?? 0),
-    budgetSoftLimitPercent: Number(env.ADNOVA_BUDGET_SOFT_LIMIT_PERCENT ?? 95),
+    budgetSoftLimitPercent: softLimitPercent(env.ADNOVA_BUDGET_SOFT_LIMIT_PERCENT),
     allowRegistration: env.ADNOVA_ALLOW_REGISTRATION
       ? env.ADNOVA_ALLOW_REGISTRATION === '1'
       : true,

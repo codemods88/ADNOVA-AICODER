@@ -297,7 +297,15 @@ export class AgentRun {
           temperature: 0.2,
           signal,
           userId: this.options.userId,
-          budget: this.options.budget,
+          budget: this.options.budget
+            ? {
+                ...this.options.budget,
+                spentUsd: this.options.budget.spentUsd + costUsd,
+                ...(this.options.budget.dailySpentUsd !== undefined
+                  ? { dailySpentUsd: this.options.budget.dailySpentUsd + costUsd }
+                  : {}),
+              }
+            : undefined,
         })) {
           if (chunk.delta) {
             text += chunk.delta
