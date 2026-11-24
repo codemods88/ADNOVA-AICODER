@@ -111,10 +111,16 @@ Output lands in `desktop/release/`. A GitHub Actions workflow
 (`.github/workflows/adnova-desktop.yml`) builds all three on native runners; cross-building
 Windows/macOS installers from Linux is not supported by Electron.
 
-**Not verified in this environment:** the Linux/Windows/macOS installers were not produced during
-this build because the environment has no display server, no macOS/Windows runner, and installer
-toolchains that require network downloads. The shell and its configuration are complete and are
-built by CI; this is recorded in DEVELOPMENT_STATUS.md rather than claimed as tested.
+**Verified on Linux (headless, 2026-11-24):** Electron 33.2.1 was installed and the shell was run
+under Xvfb. The window opened, started its bundled Bun server, rendered the client, and completed a
+registration plus dashboard load. The exact environment setup (no root, no system GTK, virtual
+display) is recorded in [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md#desktop-verification).
+
+![AD NOVA desktop shell](docs/screenshot-desktop.png)
+
+**Installers:** Linux, Windows and macOS packages are not built here — no macOS/Windows runner and
+no room for the packaging toolchain. `electron-builder` configuration is complete and
+`.github/workflows/adnova-desktop.yml` builds all three on native runners.
 
 ## 4. Docker
 

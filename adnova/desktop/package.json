@@ -7,6 +7,7 @@
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
+    "smoke:headless": "bash scripts/smoke-headless.sh",
     "build:linux": "electron-builder --linux AppImage deb",
     "build:win": "electron-builder --win nsis",
     "build:mac": "electron-builder --mac dmg"
@@ -25,7 +26,7 @@
     },
     "files": ["main.cjs", "preload.cjs", "build/icon.png"],
     "extraResources": [
-      { "from": "../web/dist", "to": "web", "filter": ["**/*"] },
+      { "from": "../web/dist", "to": "web/dist", "filter": ["**/*"] },
       { "from": "../server", "to": "server", "filter": ["src/**/*", "package.json"] },
       { "from": "../core", "to": "core", "filter": ["src/**/*", "package.json"] }
     ],

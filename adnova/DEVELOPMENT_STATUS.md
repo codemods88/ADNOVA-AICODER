@@ -9,7 +9,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 
 | # | Criterion | Status | Evidence / gap |
 | --- | --- | --- | --- |
-| A | Working branded desktop application | **Partial** | Electron shell, native menu, server supervisor and packaging config exist and run from source. Linux/Windows/macOS installers were **not built** in this environment (no display server, no macOS/Windows runner). CI workflow provided. |
+| A | Working branded desktop application | **Partial — shell verified, installers not built** | Electron 33.2.1 installed; the shell ran under Xvfb, opened its window, started its bundled Bun server, rendered the client and completed registration plus a dashboard load (screenshots captured). Linux/Windows/macOS installers were **not built** (no macOS/Windows runner). CI workflow provided. |
 | B | Working branded web application | **Complete** | Built client served by the server; exercised in a real browser: login, project dashboard, IDE, Monaco, terminal, agent run, live preview, settings. |
 | C | Functional AI coding agent | **Complete** | Agent loop with 8 tools, streaming, approvals, pause/resume/cancel; verified against fake OpenAI/Ollama servers and the deterministic provider, plus an end-to-end HTTP run. Not yet exercised against a live local model in this environment (no Ollama/GPU here). |
 | D | Local Ollama integration | **Complete (code + tests), unverified on hardware** | Native `/api/chat` NDJSON adapter, model listing, health, context limits. Adapter tested against a fake Ollama server. No Ollama installation or GPU exists in this build environment, so no real inference was measured. |
@@ -51,6 +51,43 @@ Commands actually run (Bun 1.4.5, Ubuntu 24.04, 3 GB RAM):
   completed; static preview started and rendered inside the IDE iframe (browser screenshot
   captured).
 - `adnova doctor`-equivalent checks exercised through provider health endpoints.
+- **Desktop shell (Electron 33.2.1):** installed, launched under Xvfb on a virtual display, window
+  created, bundled Bun server healthy, client rendered, registration returned 201 and the Projects
+  dashboard loaded after reload. Two packaging bugs found and fixed in the process (see below).
+
+## Desktop verification
+
+What was run, on Ubuntu 24.04 with no root and no system GTK libraries:
+
+1. `bun install` in `desktop/` installed the Electron package, but its bundled-binary postinstall had
+   not run. The official `electron-v33.2.1-linux-x64.zip` (106 MB) was fetched from GitHub releases
+   and extracted into `node_modules/electron/dist`, with `path.txt` set to `electron`.
+2. The missing system libraries (GTK3, NSS, ALSA, xkbcommon, X11 extras, Xvfb, fonts) were fetched
+   with `apt-get download` and unpacked into `/tmp/elinux/root` — no root required — then exposed
+   through `LD_LIBRARY_PATH`.
+3. Xvfb refuses to start unless `/usr/bin/xkbcomp` exists. A private mount namespace
+   (`unshare -rm`, overlayfs over `/usr/bin`) supplied it, and `-xkbdir` pointed at the unpacked
+   XKB data. The display then worked (`/tmp/.X11-unix/X99`).
+4. Electron initially **segfaulted** every time. The cause was fontconfig: no font directories were
+   configured, so Skia found zero fonts and the renderer died. A minimal `fonts.conf` pointing at the
+   unpacked DejaVu fonts plus `fc-cache` fixed it; the log line `Could not find any font: Sans` and
+   `Renderer process crashed` are the signature of that failure.
+5. `desktop/scripts/smoke-headless.sh` now reproduces the check (health probe, CDP page target,
+   screenshot, crash detection) and exits non-zero on failure.
+
+Reproduction on a machine with a display server is simply `bunx electron .` after `bun run build:web`.
+The steps above are only needed for a headless container without GTK.
+
+Bugs this exercise found and fixed:
+
+- `server/src/index.ts` ignored `ADNOVA_WEB_DIST`, so the desktop's chosen asset directory had no
+  effect. It is now honoured, with the workspace build as fallback.
+- `desktop/main.cjs` pointed the server at `adnova/web` (TypeScript sources) instead of
+  `adnova/web/dist`, and `desktop/package.json` copied build output to `resources/web` while the
+  server resolves `resources/web/dist`. Dev and packaged paths now agree.
+
+Not covered by this verification: installer packaging (`electron-builder`), code signing, native
+menus on Windows/macOS, and any interaction beyond registration, dashboard load and rendering.
 
 ## Not verified (be sceptical)
 
@@ -60,7 +97,8 @@ Commands actually run (Bun 1.4.5, Ubuntu 24.04, 3 GB RAM):
    but has no automated or live test.
 3. **Docker sandbox and Docker image build.** No Docker daemon; `docker build`/`compose up` were
    not executed. The Dockerfile and compose file are written but unproven.
-4. **Desktop installers.** Not built; CI workflow will build on native runners.
+4. **Desktop installers and signing.** Not built here (no macOS/Windows runner, no signing keys);
+   the shell itself was run and verified as described above.
 5. **Multi-user load.** Concurrency limits and rate limiting are implemented but only exercised
    with two accounts and sequential runs.
 6. **Preview for Vite/Node templates.** Only the static preview path was exercised end to end. The

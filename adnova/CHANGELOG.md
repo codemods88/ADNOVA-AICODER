@@ -72,6 +72,11 @@ First working release of the independent AD NOVA platform, built on a fork of
 - 58 automated tests covering safety policy, gateway streaming/retry/fallback/cost, tools and
   approvals, the agent loop, orchestration and the full HTTP API with a real server.
 
+### Verified
+
+- Desktop shell run headlessly (Xvfb, virtual display, no root): window, bundled server, client
+  render, registration and dashboard load. Procedure and caveats in DEVELOPMENT_STATUS.md.
+
 ### Fixed during development
 - Router wildcard segments were treated as literals, so preview proxying returned 404.
 - Optional trailing slashes made the preview state endpoint shadow the proxy; routing is now
@@ -82,6 +87,9 @@ First working release of the independent AD NOVA platform, built on a fork of
 - An unreachable provider caused a multi-model retry storm; refused connections now fail fast.
 - Default model selection preferred an Ollama model even when only the deterministic provider was
   configured.
+- The server ignored `ADNOVA_WEB_DIST`, so the desktop shell could not choose its asset directory.
+- The desktop shell pointed the server at `web` sources instead of `web/dist`, and the packaging
+  config copied assets to a directory the server never looked in; dev and packaged runs now agree.
 
 ### Known gaps
 See DEVELOPMENT_STATUS.md: PostgreSQL and Redis are not implemented (SQLite and in-process state

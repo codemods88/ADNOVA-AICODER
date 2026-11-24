@@ -27,7 +27,9 @@ import { clientIp, errorResponse, json, readJson } from './http'
 import type { App, SseSink } from './app'
 
 const config = loadConfig()
-const WEB_DIST = join(import.meta.dir, '..', '..', 'web', 'dist')
+// The desktop shell points this at its bundled assets; the server falls back to
+// the workspace build so `bun run server` works from a checkout.
+const WEB_DIST = process.env.ADNOVA_WEB_DIST || join(import.meta.dir, '..', '..', 'web', 'dist')
 
 async function main() {
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 })

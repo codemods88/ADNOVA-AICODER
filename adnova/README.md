@@ -27,7 +27,7 @@ subscription or API spend**.
 | Approval gates for destructive commands and overwrites | Working |
 | Usage dashboard, plan/subscription tables, advertising infrastructure (disabled by default) | Working |
 | `adnova` CLI | Working |
-| Desktop shell (Electron) | Runs from source; installers not built in this environment (see [INSTALLATION](INSTALLATION.md)) |
+| Desktop shell (Electron) | Verified headlessly under Xvfb: window opens, registration/login works, project dashboard renders (see [INSTALLATION](INSTALLATION.md)); installers not built in this environment |
 | Docker deployment | Files provided; image build not executed here (see [DEPLOYMENT](DEPLOYMENT.md)) |
 
 ## Quick start (from source)

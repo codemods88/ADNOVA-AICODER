@@ -67,7 +67,11 @@ async function startLocalServer() {
   if (!bun) return null
   const dataDir = path.join(app.getPath('userData'), 'adnova-data')
   const serverEntry = resourcesPath('server', 'src', 'index.ts')
-  const webDist = resourcesPath('web')
+  // Packaged builds ship web/dist at resources/web/dist; in a checkout the
+  // client is built into adnova/web/dist.
+  const webDist = app.isPackaged
+    ? path.join(process.resourcesPath, 'web', 'dist')
+    : path.join(__dirname, '..', 'web', 'dist')
   if (!fs.existsSync(serverEntry)) return null
 
   serverProcess = spawn(bun, [serverEntry], {
