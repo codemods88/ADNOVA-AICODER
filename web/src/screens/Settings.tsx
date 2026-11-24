@@ -300,13 +300,23 @@ export function SettingsScreen({
           ) : (
             <p className="dim">Loading usage…</p>
           )}
-          <div className="alert alert-warn" style={{ marginTop: 14 }}>
-            <span>
-              Hard spending limit: {formatMoney(me.spendLimitUsd)}. Cloud models become available
-              when their provider has an API key; when a limit above zero is set it caps total
-              spend. Set <code className="mono">ADNOVA_SPEND_LIMIT_USD</code> to add a cap.
-            </span>
-          </div>
+          {me.spendUncapped ? (
+            <div className="alert" role="alert" style={{ marginTop: 14 }}>
+              <span>
+                <strong>No spending cap.</strong> A provider has an API key and{" "}
+                <code className="mono">ADNOVA_SPEND_LIMIT_USD</code> is 0, so paid inference is
+                authorised with no ceiling. Spend is unbounded until you set the limit above zero.
+              </span>
+            </div>
+          ) : (
+            <div className="alert alert-warn" style={{ marginTop: 14 }}>
+              <span>
+                Hard spending limit: {formatMoney(me.spendLimitUsd)}. Cloud models become available
+                when their provider has an API key; when a limit above zero is set it caps total
+                spend. Set <code className="mono">ADNOVA_SPEND_LIMIT_USD</code> to add a cap.
+              </span>
+            </div>
+          )}
         </section>
       </div>
 

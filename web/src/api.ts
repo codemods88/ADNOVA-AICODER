@@ -79,6 +79,8 @@ export interface User {
 export interface MeResponse {
   user: User
   spendLimitUsd: number
+  /** Paid inference is authorised but no limit is set. */
+  spendUncapped: boolean
   spentUsd: number
   registrationOpen: boolean
   adsEnabled: boolean

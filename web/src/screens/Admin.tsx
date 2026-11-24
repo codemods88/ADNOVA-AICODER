@@ -11,6 +11,8 @@ interface Overview {
     recent: Array<{ day: string; tokens: number; costUsd: number }>
   }
   spendLimitUsd: number
+  /** Paid inference is authorised but no limit is set. */
+  spendUncapped: boolean
   sandboxMode: string
   adsEnabled: boolean
   providers: Array<{ id: string; kind: string; label: string; baseUrl: string; hasKey: boolean; models: Array<{ name: string }> }>
@@ -161,13 +163,27 @@ export function AdminScreen({ notify }: { notify: (message: string, kind?: 'ok' 
 
       {tab === 'overview' && overview && (
         <>
+          {overview.spendUncapped && (
+            <div className="alert" role="alert" style={{ marginBottom: 16 }}>
+              <span>
+                <strong>Paid inference has no spending cap.</strong> A provider with an API key is
+                enabled and <code className="mono">ADNOVA_SPEND_LIMIT_USD</code> is 0, so inference
+                cost is unbounded. Set the limit above zero to bound spend.
+              </span>
+            </div>
+          )}
           <div className="stat-grid">
             <div className="stat"><div className="k">Users</div><div className="v">{overview.usage.users}</div></div>
             <div className="stat"><div className="k">Projects</div><div className="v">{overview.usage.projects}</div></div>
             <div className="stat"><div className="k">Agent runs</div><div className="v">{overview.usage.runs}</div></div>
             <div className="stat"><div className="k">Tokens</div><div className="v">{formatTokens(overview.usage.tokens)}</div></div>
             <div className="stat"><div className="k">Inference cost</div><div className="v">{formatMoney(overview.usage.costUsd)}</div></div>
-            <div className="stat"><div className="k">Spend cap</div><div className="v">{formatMoney(overview.spendLimitUsd)}</div></div>
+            <div className="stat">
+              <div className="k">Spend cap</div>
+              <div className="v">
+                {overview.spendUncapped ? 'none — uncapped' : formatMoney(overview.spendLimitUsd)}
+              </div>
+            </div>
           </div>
 
           <div className="two-col" style={{ marginTop: 18 }}>

@@ -29,7 +29,7 @@ Errors are `{ "error": string, "requestId"?: string }` with `400/401/403/404/409
 | POST | `/api/auth/register` | `{ email, password, name? }` | 201 + session cookie (first user becomes admin) |
 | POST | `/api/auth/login` | `{ email, password }` | 200 + session cookie |
 | POST | `/api/auth/logout` | `{}` | Clears the session |
-| GET | `/api/auth/me` | – | User, spend cap, models, templates |
+| GET | `/api/auth/me` | – | User, spend cap (`spendUncapped`), models, templates |
 | PATCH | `/api/auth/profile` | `{ name }` | Updates the display name |
 | POST | `/api/auth/password` | `{ current, next }` | Rehashes and invalidates sessions |
 | GET | `/api/auth/tokens` | – | Token list (prefix only) |
@@ -143,6 +143,9 @@ A connected GitHub token enables the agent's `github` tool (`list_issues`, `crea
 `list_pull_requests`) for that user only. Set `ADNOVA_GITHUB_API_BASE` to point at GitHub Enterprise.
 
 ## Usage
+
+`spendUncapped: true` means a keyed provider is enabled while `ADNOVA_SPEND_LIMIT_USD` is 0, so paid
+inference has no ceiling. It is returned by `/api/auth/me` and `/api/admin/overview`.
 
 `GET /api/usage` → `{ summary: { promptTokens, completionTokens, totalTokens, costUsd, runs, byModel, byDay, dailyTokenLimit, tokensToday }, spendLimitUsd, spentUsd }`.
 

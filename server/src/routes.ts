@@ -175,11 +175,23 @@ export function createRoutes(app: App): Router {
     }))
   }
 
+  /**
+   * True when paid inference is authorised (a keyed provider) but no limit is
+   * set, so spend is unbounded. Surfaced in Settings and the admin overview.
+   */
+  function spendingUncapped(): boolean {
+    return (
+      app.config.spendLimitUsd <= 0 &&
+      app.providerViews().some((provider) => provider.enabled && provider.hasKey)
+    )
+  }
+
   router.get('/api/auth/me', auth(async (ctx) => {
     return json({
       user: publicUser(ctx.user),
       auth: { viaToken: ctx.viaToken },
       spendLimitUsd: app.config.spendLimitUsd,
+      spendUncapped: spendingUncapped(),
       spentUsd: app.usage.spentUsd,
       registrationOpen: app.auth.registrationOpen,
       adsEnabled: app.config.adsEnabled,
@@ -989,6 +1001,7 @@ export function createRoutes(app: App): Router {
     return json({
       usage: app.usage.adminOverview(),
       spendLimitUsd: app.config.spendLimitUsd,
+      spendUncapped: spendingUncapped(),
       sandboxMode: app.config.sandboxMode,
       adsEnabled: app.config.adsEnabled,
       providers: app.providerViews(),

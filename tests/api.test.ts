@@ -480,6 +480,42 @@ describe('administration', () => {
     expect(existsSync(join(dataDir, 'trash', trashed[0]!, 'note.txt'))).toBe(true)
   })
 
+  test('reports when a keyed provider leaves paid inference uncapped', async () => {
+    const admin = await new Client().bootstrap()
+    await admin.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'root@adnova.test', password: 'rootpassword123' },
+    })
+    const before = await admin.request('/api/auth/me')
+    expect(before.body.spendLimitUsd).toBe(0)
+    expect(before.body.spendUncapped).toBe(false)
+
+    const saved = await admin.request('/api/providers', {
+      method: 'POST',
+      body: {
+        id: 'uncapped-test',
+        kind: 'openai',
+        label: 'Keyed provider',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-test-not-a-real-key',
+        models: [{ name: 'gpt-4o-mini' }],
+      },
+    })
+    expect(saved.status).toBe(200)
+
+    try {
+      const during = await admin.request('/api/auth/me')
+      expect(during.body.spendLimitUsd).toBe(0)
+      expect(during.body.spendUncapped).toBe(true)
+      expect((await admin.request('/api/admin/overview')).body.spendUncapped).toBe(true)
+    } finally {
+      await admin.request('/api/providers/uncapped-test', { method: 'DELETE' })
+    }
+
+    expect((await admin.request('/api/auth/me')).body.spendUncapped).toBe(false)
+    expect((await admin.request('/api/admin/overview')).body.spendUncapped).toBe(false)
+  })
+
   test('non-admin users cannot read admin endpoints', async () => {
     const user = await new Client().bootstrap()
     await user.request('/api/auth/login', {
