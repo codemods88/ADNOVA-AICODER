@@ -42,6 +42,8 @@ export interface ToolHost {
   githubApiBase?: string
   /** Screenshot and console capture of the running preview. */
   capturePreview?: PreviewCaptureHook
+  /** Asks the user a clarifying question and resolves with their answer. */
+  askUser?: (request: { callId: string; question: string; options: string[] }) => Promise<string | null>
 }
 
 export interface ToolOutcome {
@@ -196,6 +198,23 @@ const TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: 'ask_user',
+    description:
+      'Ask the user a clarifying question instead of guessing when a choice would change the work (which auth flow, which design, which file). Pauses the run until they answer; offer up to 5 short options. Use it for decisions that are expensive to undo, not for trivial details.',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'One clear question' },
+        options: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Up to 5 suggested answers the user can click',
+        },
+      },
+      required: ['question'],
+    },
+  },
+  {
     name: 'create_artifact',
     description:
       'Save a deliverable the user can read in the Artifacts panel: a Markdown document or a table (CSV rows). Use it for plans, summaries, reports and data the user asked to keep outside the code files.',
@@ -312,6 +331,37 @@ export class ToolRegistry {
           ok: result.exitCode === 0,
           output: `exit=${result.exitCode}${result.timedOut ? ' (timed out)' : ''}\n${body || '(no output)'}`,
         }
+      }
+
+      if (name === 'ask_user') {
+        const question = stringArg(args, 'question').trim()
+        if (!question) return { ok: false, output: 'question is required.' }
+        const options = (Array.isArray(args.options) ? args.options : [])
+          .filter((option: unknown): option is string => typeof option === 'string')
+          .map((option) => option.trim())
+          .filter(Boolean)
+          .slice(0, 5)
+        if (!host.askUser) {
+          return {
+            ok: false,
+            blocked: true,
+            output:
+              'No interactive user is attached to this run, so the question cannot be answered. Proceed with a reasonable default and state the assumption in your summary.',
+          }
+        }
+        const answer = await host.askUser({
+          callId: call.id,
+          question: question.slice(0, 1000),
+          options,
+        })
+        if (answer === null) {
+          return {
+            ok: true,
+            output:
+              'The user dismissed the question without answering. Proceed with your best judgment and state the assumption you made.',
+          }
+        }
+        return { ok: true, output: `User answered: ${answer.slice(0, 2000)}` }
       }
 
       if (name === 'preview') {

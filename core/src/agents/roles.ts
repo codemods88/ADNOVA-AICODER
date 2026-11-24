@@ -186,6 +186,8 @@ export type AgentEvent = AgentEventBase &
         args: Record<string, unknown>
       }
     | { type: 'approval_resolved'; callId: string; approved: boolean }
+    | { type: 'question_required'; callId: string; question: string; options: string[] }
+    | { type: 'question_answered'; callId: string; answer: string | null }
     | { type: 'run_paused'; reason: string }
     | { type: 'run_resumed' }
     | { type: 'usage'; usage: TokenUsage; costUsd: number; modelId: string }

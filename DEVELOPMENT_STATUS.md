@@ -11,7 +11,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | --- | --- | --- | --- |
 | A | Working branded desktop application | **Partial — shell verified, installers not built** | Electron 33.2.1 installed; the shell ran under Xvfb, opened its window, started its bundled Bun server, rendered the client and completed registration plus a dashboard load (screenshots captured). Linux/Windows/macOS installers were **not built** (no macOS/Windows runner). CI workflow provided. |
 | B | Working branded web application | **Complete** | Built client served by the server; exercised in a real browser: login, project dashboard, IDE, Monaco, terminal, agent run, live preview, settings. |
-| C | Functional AI coding agent | **Complete** | Agent loop with 12 tools (files, `apply_patch`, search, commands, git, preview capture, artifacts, GitHub), streaming, approvals, pause/resume/cancel; verified against fake OpenAI/Ollama servers and the deterministic provider, plus an end-to-end HTTP run. Not yet exercised against a live local model in this environment (no Ollama/GPU here). |
+| C | Functional AI coding agent | **Complete** | Agent loop with 13 tools (files, `apply_patch`, search, commands, git, preview capture, `ask_user` clarification, artifacts, GitHub), streaming, approvals, pause/resume/cancel; verified against fake OpenAI/Ollama servers and the deterministic provider, plus an end-to-end HTTP run. Not yet exercised against a live local model in this environment (no Ollama/GPU here). |
 | D | Local Ollama integration | **Complete (code + tests), unverified on hardware** | Native `/api/chat` NDJSON adapter, model listing, health, context limits. Adapter tested against a fake Ollama server. No Ollama installation or GPU exists in this build environment, so no real inference was measured. |
 | E | Cloud model integration through configurable providers | **Complete (code + tests), unverified live** | OpenAI-compatible and Anthropic adapters, admin UI and API, encrypted keys. OpenAI-compatible path tested against a fake streaming server; Anthropic path not tested against a live account and has no automated test. |
 | F | Multi-agent orchestration | **Complete** | Manager planning (with deterministic fallback), 11 specialists, parallel read-only tasks, sequential writers, conflict protection, progress events, cancellation. |
@@ -21,7 +21,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | J | Secure project execution | **Partial** | Path confinement, command policy, approvals, env scrubbing, `prlimit` caps, secret-looking content refusal. Per-project secrets are encrypted at rest, injected into commands, the terminal and the preview, and redacted from command output, terminal streams, preview logs, artifacts and tool output. Docker sandbox mode is implemented but **not verified** (no Docker daemon). Local mode is not a security boundary against a determined host-level attacker. |
 | K | Git integration | **Complete** | Init/status/diff/log/branch/commit/revert through the UI and API; push deliberately excluded from the API and approval-gated at the agent level. |
 | L | Usage and cost tracking | **Complete** | Per-run token accounting, cost estimation, per-user/model/day summaries, spend cap enforcement, plan limits (per-plan daily token quota and model allow-list, enforced when a run starts), admin overview. |
-| M | Automated tests | **Complete** | 108 tests across 10 suites, all passing; includes a real-server HTTP suite, schema-migration tests, a preview WebSocket-upgrade test, and a preview-capture test against a scripted DevTools endpoint. |
+| M | Automated tests | **Complete** | 121 tests across 11 suites, all passing; includes a real-server HTTP suite, schema-migration tests, a preview WebSocket-upgrade test, and a preview-capture test against a scripted DevTools endpoint. |
 | N | Installation and deployment documentation | **Complete** | README, INSTALLATION, DEPLOYMENT, DEVELOPMENT, SECURITY, API, MODEL_PROVIDERS, TROUBLESHOOTING, CHANGELOG, CONTRIBUTING. |
 | O | No mandatory paid AI subscriptions | **Complete** | Local-first defaults, spend cap fixed at $0 until changed, no vendor account required. |
 
@@ -36,7 +36,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | 5. Agents | Twelve roles, orchestrator, approvals, progress, cancellation, file-conflict protection. |
 | 6. Web | Accounts, projects, browser IDE, terminal, isolated workspaces, previews, admin. |
 | 7. Business | Usage ledger, plans/subscriptions, ad campaign pipeline (disabled), privacy separation, admin dashboard. |
-| 8. Testing | Typecheck, 108 tests, production build, browser verification, security review pass. |
+| 8. Testing | Typecheck, 121 tests, production build, browser verification, security review pass. |
 | 9. Release | Docker files, systemd/proxy/Proxmox docs, backup script, changelog, remaining-blockers list. |
 
 ## Verified during this build

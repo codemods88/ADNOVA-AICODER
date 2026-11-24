@@ -16,6 +16,12 @@ export interface ActivityView {
   text: string
 }
 
+export interface QuestionView {
+  callId: string
+  question: string
+  options: string[]
+}
+
 export interface ApprovalView {
   callId: string
   name: string
@@ -47,6 +53,7 @@ export function ChatPanel({
   tasks,
   activity,
   approvals,
+  questions,
   usage,
   busy,
   onSend,
@@ -54,6 +61,7 @@ export function ChatPanel({
   onResume,
   onCancel,
   onApprove,
+  onAnswer,
 }: {
   models: ModelInfo[]
   modelId: string
@@ -65,6 +73,7 @@ export function ChatPanel({
   tasks: TaskView[]
   activity: ActivityView[]
   approvals: ApprovalView[]
+  questions: QuestionView[]
   usage: { tokens: number; costUsd: number }
   busy: boolean
   onSend: (text: string) => Promise<void> | void
@@ -72,8 +81,10 @@ export function ChatPanel({
   onResume: () => void
   onCancel: () => void
   onApprove: (callId: string, approved: boolean) => void
+  onAnswer: (callId: string, answer: string | null) => void
 }) {
   const [draft, setDraft] = useState('')
+  const [reply, setReply] = useState('')
   const [tab, setTab] = useState<'chat' | 'activity'>('chat')
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
@@ -242,6 +253,58 @@ export function ChatPanel({
                 </button>
                 <button className="btn btn-sm btn-danger" onClick={() => onApprove(approval.callId, false)}>
                   <CloseIcon size={13} /> Deny
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {questions.map((item) => (
+            <div key={item.callId} className="approval" role="group" aria-label="Agent question">
+              <div className="row" style={{ gap: 6 }}>
+                <strong>Agent question</strong>
+              </div>
+              <div>{item.question}</div>
+              {item.options.length > 0 && (
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  {item.options.map((option) => (
+                    <button
+                      key={option}
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setReply('')
+                        onAnswer(item.callId, option)
+                      }}
+                    >
+                      {option}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="row" style={{ gap: 6 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1 }}
+                  value={reply}
+                  placeholder="Or type an answer"
+                  onChange={(event) => setReply(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter' || !reply.trim()) return
+                    onAnswer(item.callId, reply.trim())
+                    setReply('')
+                  }}
+                />
+                <button
+                  className="btn btn-sm btn-primary"
+                  disabled={!reply.trim()}
+                  onClick={() => {
+                    onAnswer(item.callId, reply.trim())
+                    setReply('')
+                  }}
+                >
+                  Send
+                </button>
+                <button className="btn btn-sm btn-ghost" onClick={() => onAnswer(item.callId, null)}>
+                  Skip
                 </button>
               </div>
             </div>

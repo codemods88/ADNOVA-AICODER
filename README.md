@@ -17,7 +17,7 @@ subscription or API spend**.
 | --- | --- |
 | Web IDE (projects, file tree, Monaco editor, tabs, diff, search) | Working |
 | Integrated terminal (real PTY shell inside the workspace) | Working |
-| Agent run loop with streaming output and 12 tools (files, patches, search, commands, git, preview capture, artifacts, GitHub) | Working |
+| Agent run loop with streaming output and 13 tools (files, patches, search, commands, git, preview capture, ask_user clarification, artifacts, GitHub) | Working |
 | Manager + 11 specialist agent roles (12 total) | Working |
 | Local model gateway (Ollama, OpenAI-compatible, Anthropic, deterministic test provider) | Working |
 | Token accounting, cost estimation, spending cap (0 = uncapped once a provider has a key; 0 with no key blocks paid models) | Working |

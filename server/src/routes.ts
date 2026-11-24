@@ -754,6 +754,19 @@ export function createRoutes(app: App): Router {
     return json({ ok })
   }))
 
+  router.post('/api/runs/:id/answer', mutating(async (ctx) => {
+    const row = app.db.get<{ user_id: string }>('SELECT user_id FROM agent_runs WHERE id = ?', ctx.params.id)
+    if (!row) throw new HttpError(404, 'Run not found')
+    if (row.user_id !== ctx.user.id) throw new HttpError(403, 'You cannot answer questions on this run')
+    const body = await ctx.body<{ callId?: string; answer?: unknown }>()
+    if (!body.callId) throw new HttpError(400, 'callId is required')
+    const answer =
+      body.answer === null || body.answer === undefined ? null : String(body.answer).slice(0, 2000)
+    const ok = app.orchestrator.answer(ctx.params.id, String(body.callId), answer)
+    app.audit(ctx.user.id, 'run.answer', ctx.params.id, { callId: body.callId, answered: answer !== null }, ctx.ip)
+    return json({ ok })
+  }))
+
   // ---------- models & providers ----------
   router.get('/api/models', auth(async (ctx) => {
     const gateway = app.getGateway()

@@ -329,6 +329,12 @@ async function startRun(onlyFinal: boolean): Promise<void> {
       } else if (event.type === 'approval_required') {
         console.log(colors.yellow(`⏸ Approval required: ${event.reason}`))
         console.log(colors.dim('  Approve in the web UI (agent panel) to continue.'))
+      } else if (event.type === 'question_required') {
+        console.log(colors.yellow(`? The agent asks: ${event.question}`))
+        if (Array.isArray(event.options) && event.options.length) {
+          console.log(colors.dim(`  Options: ${event.options.join(' | ')}`))
+        }
+        console.log(colors.dim('  Answer in the web UI (agent panel) to continue.'))
       } else if (event.type === 'task_started') {
         console.log(colors.bold(`\n[${event.role}] ${event.title}`))
       } else if (event.type === 'run_finished') {

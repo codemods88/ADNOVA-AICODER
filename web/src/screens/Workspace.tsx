@@ -18,6 +18,7 @@ import {
   type ActivityView,
   type ApprovalView,
   type ChatMessageView,
+  type QuestionView,
   type RunVerification,
   type TaskView,
 } from '../panels/ChatPanel'
@@ -67,6 +68,7 @@ export function WorkspaceScreen({
   const [activity, setActivity] = useState<ActivityView[]>([])
   const [tasks, setTasks] = useState<TaskView[]>([])
   const [approvals, setApprovals] = useState<ApprovalView[]>([])
+  const [questions, setQuestions] = useState<QuestionView[]>([])
   const [problems, setProblems] = useState<Array<{ id: string; text: string }>>([])
   const [output, setOutput] = useState<string[]>([])
   const [runId, setRunId] = useState<string | null>(null)
@@ -168,6 +170,17 @@ export function WorkspaceScreen({
         ])
       } else if (type === 'approval_resolved') {
         setApprovals((current) => current.filter((item) => item.callId !== String(event.callId)))
+      } else if (type === 'question_required') {
+        setQuestions((current) => [
+          ...current,
+          {
+            callId: String(event.callId),
+            question: String(event.question),
+            options: Array.isArray(event.options) ? event.options.map(String) : [],
+          },
+        ])
+      } else if (type === 'question_answered') {
+        setQuestions((current) => current.filter((item) => item.callId !== String(event.callId)))
       } else if (type === 'run_paused') {
         setStatus('paused')
       } else if (type === 'run_resumed') {
@@ -268,6 +281,16 @@ export function WorkspaceScreen({
       setApprovals((current) => current.filter((item) => item.callId !== callId))
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not send the approval', 'err')
+    }
+  }
+
+  const answer = async (callId: string, reply: string | null) => {
+    if (!runId) return
+    try {
+      await api(`/api/runs/${runId}/answer`, { method: 'POST', body: { callId, answer: reply } })
+      setQuestions((current) => current.filter((item) => item.callId !== callId))
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not send the answer', 'err')
     }
   }
 
@@ -501,6 +524,7 @@ export function WorkspaceScreen({
           tasks={tasks}
           activity={activity}
           approvals={approvals}
+          questions={questions}
           usage={usage}
           busy={status === 'planning' || status === 'running'}
           onSend={send}
@@ -508,6 +532,7 @@ export function WorkspaceScreen({
           onResume={() => void control('resume')}
           onCancel={() => void control('cancel')}
           onApprove={(callId, approved) => void approve(callId, approved)}
+          onAnswer={(callId, reply) => void answer(callId, reply)}
         />
         <div style={{ padding: '8px 12px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--muted)' }}>
           <span>Spend cap {formatMoney(me.spendLimitUsd)}</span>

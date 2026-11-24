@@ -82,6 +82,7 @@ export class AgentRun {
   readonly role: AgentRole
   private bus: EventBus
   private pendingApprovals = new Map<string, (approved: boolean) => void>()
+  private pendingQuestions = new Map<string, (answer: string | null) => void>()
   private paused = false
   private resumeWaiters: Array<() => void> = []
   private abort = new AbortController()
@@ -128,6 +129,8 @@ export class AgentRun {
     this.abort.abort()
     for (const resolve of this.pendingApprovals.values()) resolve(false)
     this.pendingApprovals.clear()
+    for (const resolve of this.pendingQuestions.values()) resolve(null)
+    this.pendingQuestions.clear()
     for (const waiter of this.resumeWaiters.splice(0)) waiter()
   }
 
@@ -140,9 +143,33 @@ export class AgentRun {
     return true
   }
 
+  /** Answers an `ask_user` question; null dismisses it without an answer. */
+  resolveQuestion(callId: string, answer: string | null): boolean {
+    const resolve = this.pendingQuestions.get(callId)
+    if (!resolve) return false
+    this.pendingQuestions.delete(callId)
+    resolve(answer)
+    this.emit({ type: 'question_answered', callId, answer })
+    return true
+  }
+
   private async waitIfPaused(): Promise<void> {
     if (!this.paused) return
     await new Promise<void>((resolve) => this.resumeWaiters.push(resolve))
+  }
+
+  private askUser = async (request: {
+    callId: string
+    question: string
+    options: string[]
+  }): Promise<string | null> => {
+    this.emit({
+      type: 'question_required',
+      callId: request.callId,
+      question: request.question,
+      options: request.options,
+    })
+    return new Promise<string | null>((resolve) => this.pendingQuestions.set(request.callId, resolve))
   }
 
   private requestApproval = async (request: ToolRequest): Promise<boolean> => {
@@ -298,6 +325,7 @@ export class AgentRun {
             githubToken: this.options.githubToken,
             githubApiBase: this.options.githubApiBase,
             capturePreview: this.options.capturePreview,
+            askUser: this.askUser,
           })
           const durationMs = Date.now() - started
           if (outcome.ok && ['write_file', 'replace_in_file', 'apply_patch', 'delete_file'].includes(call.function.name)) {

@@ -481,6 +481,88 @@ describe('automatic verification', () => {
     expect(events.some((event) => event.type === 'tool_result' && event.name === 'verify_project')).toBe(false)
   })
 })
+describe('asking the user', () => {
+  test('pauses on ask_user, resumes with the answer and continues the run', async () => {
+    const bus = new EventBus()
+    const events: AgentEvent[] = []
+    bus.subscribe((event) => events.push(event))
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Pick a theme',
+      workspace: root,
+      gateway: makeGateway([
+        {
+          toolCalls: [
+            {
+              id: 'q1',
+              type: 'function',
+              function: {
+                name: 'ask_user',
+                arguments: JSON.stringify({ question: 'Light or dark?', options: ['Light', 'Dark'] }),
+              },
+            },
+          ],
+        },
+        { text: 'Went with dark' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: root }),
+      bus,
+      autoApprove: true,
+    })
+
+    const running = run.run()
+    const question = (await waitFor(events, 'question_required')) as unknown as {
+      callId: string
+      question: string
+      options: string[]
+    }
+    expect(question.question).toBe('Light or dark?')
+    expect(question.options).toEqual(['Light', 'Dark'])
+    expect(run.resolveQuestion(question.callId, 'Dark')).toBe(true)
+    expect(run.resolveQuestion(question.callId, 'Light')).toBe(false)
+
+    const result = await running
+    expect(result.status).toBe('success')
+    expect(result.summary).toContain('Went with dark')
+    const toolMessage = provider.calls[1]!.messages.find((message) => message.role === 'tool')
+    expect(toolMessage?.content).toContain('User answered: Dark')
+    expect(events.some((event) => event.type === 'question_answered')).toBe(true)
+  })
+
+  test('cancelling answers a pending question with null so the run can stop', async () => {
+    const bus = new EventBus()
+    const events: AgentEvent[] = []
+    bus.subscribe((event) => events.push(event))
+
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Pick a theme',
+      workspace: root,
+      gateway: makeGateway([
+        {
+          toolCalls: [
+            {
+              id: 'q2',
+              type: 'function',
+              function: { name: 'ask_user', arguments: JSON.stringify({ question: 'Which one?' }) },
+            },
+          ],
+        },
+      ]),
+      runner: new LocalCommandRunner({ cwd: root }),
+      bus,
+      autoApprove: true,
+    })
+
+    const running = run.run()
+    await waitFor(events, 'question_required')
+    run.cancel()
+    const result = await running
+    expect(result.status).toBe('cancelled')
+  })
+})
+
 describe('vision previews', () => {
   const png = 'iVBORw0KGgoAAAANSUhEUg=='
   const snapshot = {

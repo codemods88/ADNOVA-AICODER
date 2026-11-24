@@ -237,6 +237,49 @@ describe('git tool', () => {
   })
 })
 
+describe('ask_user tool', () => {
+  test('returns the answer the host collected', async () => {
+    const seen: Array<{ callId: string; question: string; options: string[] }> = []
+    const result = await registry.execute(
+      call('ask_user', { question: 'Which auth flow?', options: ['Email + password', 'SSO'] }),
+      host({
+        askUser: async (request) => {
+          seen.push(request)
+          return 'SSO'
+        },
+      }),
+    )
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.question).toBe('Which auth flow?')
+    expect(seen[0]!.options).toEqual(['Email + password', 'SSO'])
+    expect(seen[0]!.callId).toBeTruthy()
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('User answered: SSO')
+  })
+
+  test('tells the model when nobody can answer', async () => {
+    const result = await registry.execute(call('ask_user', { question: 'Which design?' }), host())
+    expect(result.ok).toBe(false)
+    expect(result.blocked).toBe(true)
+    expect(result.output).toContain('No interactive user is attached')
+  })
+
+  test('reports a dismissed question so the run can continue', async () => {
+    const result = await registry.execute(
+      call('ask_user', { question: 'Which design?' }),
+      host({ askUser: async () => null }),
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('dismissed the question')
+  })
+
+  test('requires a question', async () => {
+    const result = await registry.execute(call('ask_user', { question: '  ' }), host())
+    expect(result.ok).toBe(false)
+    expect(result.output).toContain('question is required')
+  })
+})
+
 describe('preview capture tool', () => {
   test('reports the console errors and layout problems it found', async () => {
     const seen: Array<{ path: string; fullPage: boolean }> = []

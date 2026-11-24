@@ -91,6 +91,7 @@ requires interactive approval and a configured remote.
 | POST | `/api/runs/:id/pause` | Pauses between steps |
 | POST | `/api/runs/:id/resume` | Resumes |
 | POST | `/api/runs/:id/approve` | `{ callId, approved }` |
+| POST | `/api/runs/:id/answer` | `{ callId, answer }` for an `ask_user` question; `answer: null` dismisses it |
 
 ### Event types
 

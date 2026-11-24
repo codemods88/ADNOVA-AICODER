@@ -127,6 +127,10 @@ export class AgentOrchestrator {
     return this.agentsFor(runId).some((agent) => agent.resolveApproval(callId, approved))
   }
 
+  answer(runId: string, callId: string, answer: string | null): boolean {
+    return this.agentsFor(runId).some((agent) => agent.resolveQuestion(callId, answer))
+  }
+
   async plan(task: string, options: { model?: string; context?: string; signal?: AbortSignal } = {}): Promise<{
     summary: string
     subtasks: Subtask[]
