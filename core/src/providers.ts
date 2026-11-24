@@ -33,6 +33,43 @@ function headersFor(config: ProviderConfig): Record<string, string> {
   return headers
 }
 
+/**
+ * Calls the provider's /models endpoint so "test" means a real request rather
+ * than a check that a key string exists.
+ */
+async function probeModelEndpoint(
+  config: ProviderConfig,
+  timeoutMs = 8000,
+): Promise<{ ok: boolean; detail: string; models: string[] }> {
+  try {
+    const response = await fetch(joinUrl(config.baseUrl, 'models'), {
+      headers: headersFor(config),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    const text = await response.text().catch(() => '')
+    if (!response.ok) {
+      return {
+        ok: false,
+        detail: `HTTP ${response.status} from /models${text ? `: ${text.slice(0, 160)}` : ''}`,
+        models: [],
+      }
+    }
+    let json: any
+    try {
+      json = JSON.parse(text)
+    } catch {
+      return { ok: false, detail: '/models did not return JSON', models: [] }
+    }
+    const list = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : []
+    const models = list
+      .map((entry: any) => String(entry.id ?? entry.name ?? ''))
+      .filter((name: string) => name.length > 0)
+    return { ok: true, detail: `${models.length} model(s) advertised`, models }
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : String(err), models: [] }
+  }
+}
+
 function toOpenAiMessages(messages: ChatMessage[]): unknown[] {
   return messages.map((m) => {
     if (m.role === 'tool') {
@@ -219,40 +256,18 @@ export class OpenAiCompatibleProvider implements Provider {
   }
 
   async listModels(): Promise<string[]> {
-    try {
-      const res = await fetch(joinUrl(this.baseUrl, 'models'), {
-        headers: headersFor(this.config),
-        signal: AbortSignal.timeout(10_000),
-      })
-      if (!res.ok) return []
-      const json: any = await res.json()
-      if (Array.isArray(json.data)) return json.data.map((m: any) => String(m.id))
-      if (Array.isArray(json.models)) return json.models.map((m: any) => String(m.id ?? m.name))
-      return []
-    } catch {
-      return []
-    }
+    return (await probeModelEndpoint(this.config, 10_000)).models
   }
 
   async health(): Promise<ProviderHealth> {
     const started = Date.now()
-    try {
-      const models = await this.listModels()
-      return {
-        providerId: this.id,
-        ok: true,
-        detail: `${models.length} model(s) advertised`,
-        latencyMs: Date.now() - started,
-        checkedAt: Date.now(),
-      }
-    } catch (err) {
-      return {
-        providerId: this.id,
-        ok: false,
-        detail: err instanceof Error ? err.message : String(err),
-        latencyMs: Date.now() - started,
-        checkedAt: Date.now(),
-      }
+    const probe = await probeModelEndpoint(this.config)
+    return {
+      providerId: this.id,
+      ok: probe.ok,
+      detail: probe.detail,
+      latencyMs: Date.now() - started,
+      checkedAt: Date.now(),
     }
   }
 }
@@ -608,15 +623,16 @@ export class AnthropicProvider implements Provider {
   }
 
   async listModels(): Promise<string[]> {
-    return (this.config.models ?? []).map((m) => m.name)
+    return (await probeModelEndpoint(this.config, 10_000)).models
   }
 
   async health(): Promise<ProviderHealth> {
     const started = Date.now()
+    const probe = await probeModelEndpoint(this.config)
     return {
       providerId: this.id,
-      ok: Boolean(this.config.apiKey),
-      detail: this.config.apiKey ? 'API key present' : 'No API key configured',
+      ok: probe.ok,
+      detail: probe.detail,
       latencyMs: Date.now() - started,
       checkedAt: Date.now(),
     }

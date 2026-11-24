@@ -238,6 +238,23 @@ describe('OpenAI-compatible gateway', () => {
     const gateway = makeGateway()
     const health = await gateway.health(true)
     expect(health[0]?.ok).toBe(true)
+    expect(health[0]?.detail).toContain('model(s)')
+    expect((await gateway.listModels()).map((model) => model.name)).toEqual(['fake-model'])
+  })
+
+  test('reports a failing provider check with the real HTTP status', async () => {
+    const provider = new OpenAiCompatibleProvider({
+      id: 'broken',
+      kind: 'openai',
+      label: 'Broken',
+      baseUrl: `${baseUrl}/missing`,
+      apiKey: 'sk-test',
+      enabled: true,
+      models: [{ name: 'fake-model' }],
+    })
+    const health = await provider.health()
+    expect(health.ok).toBe(false)
+    expect(health.detail).toContain('HTTP 404')
   })
 })
 

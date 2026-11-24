@@ -17,7 +17,7 @@ import {
 import { listTemplates } from './workspace'
 import { assertNotLastAdmin } from './admin'
 import { modelAllowed } from './usage'
-import type { AgentEvent } from '@adnova/core'
+import { buildProvider, type AgentEvent } from '@adnova/core'
 
 interface AuthedCtx extends RequestContext {
   user: User
@@ -791,6 +791,30 @@ export function createRoutes(app: App): Router {
     if (!id) throw new HttpError(400, 'Provider id is required')
     const baseUrl = String(body.baseUrl ?? '').replace(/\/+$/, '')
     if (!/^https?:\/\//.test(baseUrl)) throw new HttpError(400, 'baseUrl must be an http(s) URL')
+    let models = body.models?.length ? body.models : undefined
+    if (!models && body.apiKey) {
+      // Saving a key imports the provider's real model list, keeping any pricing
+      // already stored for models with the same name.
+      const discovered = await buildProvider({
+        id,
+        kind,
+        label: String(body.label ?? id),
+        baseUrl,
+        apiKey: body.apiKey,
+        enabled: body.enabled ?? true,
+      }).listModels()
+      if (discovered.length) {
+        let existing: Array<{ name: string; contextWindow?: number; inputPerMTokens?: number; outputPerMTokens?: number }> = []
+        try {
+          const row = app.db.get<{ models_json: string }>('SELECT models_json FROM providers WHERE id = ?', id)
+          existing = row ? JSON.parse(row.models_json) : []
+        } catch {
+          existing = []
+        }
+        const priced = new Map(existing.map((model) => [model.name, model]))
+        models = discovered.slice(0, 200).map((name) => priced.get(name) ?? { name })
+      }
+    }
     await app.saveProvider({
       id,
       kind,
@@ -798,7 +822,7 @@ export function createRoutes(app: App): Router {
       baseUrl,
       apiKey: body.apiKey || undefined,
       enabled: body.enabled ?? true,
-      models: body.models?.length ? body.models : undefined,
+      models,
     })
     app.audit(ctx.user.id, 'provider.saved', id, { kind, baseUrl }, ctx.ip)
     return json({ ok: true, providers: app.providerViews() })

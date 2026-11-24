@@ -64,6 +64,11 @@ beforeAll(async () => {
     hostname: '127.0.0.1',
     fetch(req) {
       const url = new URL(req.url)
+      if (url.pathname === '/v1/models') {
+        return req.headers.get('authorization') === 'Bearer sk-provider-test'
+          ? Response.json({ data: [{ id: 'imported-model-a' }, { id: 'imported-model-b' }] })
+          : new Response('invalid api key', { status: 401 })
+      }
       if (url.pathname === '/user') {
         return req.headers.get('authorization') === 'Bearer ghp_testtoken1234567890'
           ? Response.json({ login: 'octocat' })
@@ -567,26 +572,49 @@ describe('administration', () => {
     expect(before.body.spendLimitUsd).toBe(0)
     expect(before.body.spendUncapped).toBe(false)
 
+    const providerBaseUrl = `http://127.0.0.1:${githubServer!.port}/v1`
     const saved = await admin.request('/api/providers', {
       method: 'POST',
       body: {
         id: 'uncapped-test',
         kind: 'openai',
         label: 'Keyed provider',
-        baseUrl: 'https://api.openai.com/v1',
-        apiKey: 'sk-test-not-a-real-key',
-        models: [{ name: 'gpt-4o-mini' }],
+        baseUrl: providerBaseUrl,
+        apiKey: 'sk-provider-test',
       },
     })
     expect(saved.status).toBe(200)
+    expect(
+      saved.body.providers
+        .find((entry: { id: string }) => entry.id === 'uncapped-test')
+        .models.map((model: { name: string }) => model.name),
+    ).toEqual(['imported-model-a', 'imported-model-b'])
+
+    const bad = await admin.request('/api/providers', {
+      method: 'POST',
+      body: { id: 'uncapped-bad', kind: 'openai', label: 'Bad key', baseUrl: providerBaseUrl, apiKey: 'wrong-key' },
+    })
+    expect(bad.status).toBe(200)
 
     try {
       const during = await admin.request('/api/auth/me')
       expect(during.body.spendLimitUsd).toBe(0)
       expect(during.body.spendUncapped).toBe(true)
       expect((await admin.request('/api/admin/overview')).body.spendUncapped).toBe(true)
+
+      // The Test button makes a real /models request with the stored key.
+      const healthy = await admin.request('/api/providers/uncapped-test/test', { method: 'POST' })
+      expect(healthy.status).toBe(200)
+      expect(healthy.body.health.ok).toBe(true)
+      expect(healthy.body.health.detail).toContain('2 model(s) advertised')
+
+      const rejected = await admin.request('/api/providers/uncapped-bad/test', { method: 'POST' })
+      expect(rejected.status).toBe(200)
+      expect(rejected.body.health.ok).toBe(false)
+      expect(rejected.body.health.detail).toContain('401')
     } finally {
       await admin.request('/api/providers/uncapped-test', { method: 'DELETE' })
+      await admin.request('/api/providers/uncapped-bad', { method: 'DELETE' })
     }
 
     expect((await admin.request('/api/auth/me')).body.spendUncapped).toBe(false)
