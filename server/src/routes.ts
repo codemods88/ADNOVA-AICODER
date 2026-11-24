@@ -1344,6 +1344,16 @@ export function createRoutes(app: App): Router {
     return json({ ok: true })
   }))
 
+  router.get('/api/admin/alerts', admin(async () => {
+    return json({
+      alerts: app.db.all(
+        `SELECT a.id, a.user_id, u.email, a.window_kind, a.threshold, a.limit_usd, a.spent_usd, a.created_at
+         FROM budget_alerts a LEFT JOIN users u ON u.id = a.user_id
+         ORDER BY a.created_at DESC, a.id DESC LIMIT 50`,
+      ),
+    })
+  }))
+
   router.get('/api/admin/audit', admin(async () => {
     return json({ logs: app.db.all('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200') })
   }))

@@ -192,6 +192,10 @@ spend it has produced crosses either limit, rather than only at the next start.
 Both are admin-only and written to the audit log as `admin.budget_set` / `admin.budget_reset`; a reset
 starts a fresh monthly window and does not touch the daily one.
 
+Threshold crossings (80%, 95%, 100%) are recorded once per user, window and period in `budget_alerts`
+when usage is recorded, and `GET /api/admin/alerts` lists the 50 most recent with the account email.
+The web client polls `/api/usage` for the global badge and shows one toast per threshold and period.
+
 `GET /api/admin/overview` also returns `usage.topSpenders` for the current UTC month: the five highest
 accounts as `{ userId, email, costUsd, budgetLimitUsd, usedPercent }`.
 

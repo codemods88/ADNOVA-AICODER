@@ -62,6 +62,17 @@ interface CampaignRow {
   clicks: number
 }
 
+interface BudgetAlertRow {
+  id: number
+  user_id: string
+  email: string | null
+  window_kind: 'monthly' | 'daily'
+  threshold: number
+  limit_usd: number
+  spent_usd: number
+  created_at: number
+}
+
 interface AuditRow {
   id: number
   actor_id: string | null
@@ -82,6 +93,7 @@ export function AdminScreen({
   const [users, setUsers] = useState<UserRow[]>([])
   const [campaigns, setCampaigns] = useState<CampaignRow[]>([])
   const [audit, setAudit] = useState<AuditRow[]>([])
+  const [alerts, setAlerts] = useState<BudgetAlertRow[]>([])
   const [tab, setTab] = useState<'overview' | 'users' | 'ads' | 'audit'>('overview')
   const [campaignForm, setCampaignForm] = useState({ name: '', advertiser: '', body: '', url: '', slot: 'sidebar' })
   const [userForm, setUserForm] = useState({ email: '', name: '', password: '', role: 'user' })
@@ -90,17 +102,19 @@ export function AdminScreen({
 
   const load = useCallback(async () => {
     try {
-      const [overviewData, usersData, campaignsData, auditData] = await Promise.all([
+      const [overviewData, usersData, campaignsData, auditData, alertData] = await Promise.all([
         api<Overview>('/api/admin/overview'),
         api<{ users: UserRow[]; selfId: string }>('/api/admin/users'),
         api<{ campaigns: CampaignRow[] }>('/api/admin/campaigns').catch(() => ({ campaigns: [] })),
         api<{ logs: AuditRow[] }>('/api/admin/audit'),
+        api<{ alerts: BudgetAlertRow[] }>('/api/admin/alerts').catch(() => ({ alerts: [] })),
       ])
       setOverview(overviewData)
       setUsers(usersData.users)
       setSelfId(usersData.selfId)
       setCampaigns(campaignsData.campaigns)
       setAudit(auditData.logs)
+      setAlerts(alertData.alerts)
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not load admin data', 'err')
     }
@@ -277,6 +291,28 @@ export function AdminScreen({
                           ? `${row.usedPercent}% of ${formatMoney(row.budgetLimitUsd)}`
                           : <span className="dim">no budget</span>}
                       </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+
+          <section className="card panel-pad" style={{ marginTop: 18 }}>
+            <h2 style={{ margin: '0 0 10px', fontSize: 15 }}>Budget alerts</h2>
+            {alerts.length === 0 ? (
+              <p className="dim" style={{ margin: 0, fontSize: 12 }}>No budget thresholds crossed yet.</p>
+            ) : (
+              <table className="table">
+                <thead><tr><th>Account</th><th>Window</th><th>Threshold</th><th>Spend</th><th>When</th></tr></thead>
+                <tbody>
+                  {alerts.slice(0, 10).map((alert) => (
+                    <tr key={alert.id}>
+                      <td className="mono" style={{ fontSize: 12 }}>{alert.email ?? alert.user_id}</td>
+                      <td>{alert.window_kind}</td>
+                      <td>{alert.threshold}%</td>
+                      <td>{formatMoney(alert.spent_usd)} of {formatMoney(alert.limit_usd)}</td>
+                      <td className="dim" style={{ fontSize: 12 }}>{new Date(alert.created_at).toLocaleString()}</td>
                     </tr>
                   ))}
                 </tbody>

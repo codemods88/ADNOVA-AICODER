@@ -248,6 +248,76 @@ describe('per-user monthly budget', () => {
     ledger.releaseRun('run-e')
   })
 
+  test('records each 80/95/100 alert once per user and window', () => {
+    db.run(
+      "INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u7', 'u7@example.com', 'x', 'user', 'pro', ?)",
+      NOW,
+    )
+    ledger.setBudget('u7', 10, 'admin')
+    const spend = (cost: number) =>
+      ledger.record({
+        userId: 'u7',
+        modelId: 'model',
+        providerId: 'provider',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        costUsd: cost,
+      })
+
+    spend(8)
+    let rows = db.all<{ window_kind: string; threshold: number }>(
+      "SELECT window_kind, threshold FROM budget_alerts WHERE user_id = 'u7' ORDER BY threshold",
+    )
+    expect(rows).toEqual([{ window_kind: 'monthly', threshold: 80 }])
+
+    // Re-checking an already alerted threshold does not create another row.
+    expect(ledger.checkBudgetAlerts('u7').length).toBe(0)
+    spend(1.6)
+    rows = db.all("SELECT window_kind, threshold FROM budget_alerts WHERE user_id = 'u7' ORDER BY threshold")
+    expect(rows).toEqual([
+      { window_kind: 'monthly', threshold: 80 },
+      { window_kind: 'monthly', threshold: 95 },
+    ])
+
+    spend(0.5)
+    expect(ledger.checkBudgetAlerts('u7').length).toBe(0)
+    const final = db.all<{ threshold: number }>(
+      "SELECT threshold FROM budget_alerts WHERE user_id = 'u7' ORDER BY threshold",
+    )
+    expect(final.map((row) => row.threshold)).toEqual([80, 95, 100])
+  })
+
+  test('daily crossings alert independently and dedupe per UTC day', () => {
+    db.run(
+      "INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u8', 'u8@example.com', 'x', 'user', 'free', ?)",
+      NOW,
+    )
+    ledger.setDailyBudget('u8', 1, 'admin')
+    ledger.record({
+      userId: 'u8',
+      modelId: 'model',
+      providerId: 'provider',
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      costUsd: 0.9,
+    })
+    const daily = db.all<{ window_kind: string; threshold: number }>(
+      "SELECT window_kind, threshold FROM budget_alerts WHERE user_id = 'u8' ORDER BY threshold",
+    )
+    expect(daily).toEqual([{ window_kind: 'daily', threshold: 80 }])
+
+    ledger.record({
+      userId: 'u8',
+      modelId: 'model',
+      providerId: 'provider',
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      costUsd: 0.2,
+    })
+    expect(
+      db.all<{ threshold: number }>(
+        "SELECT threshold FROM budget_alerts WHERE user_id = 'u8' ORDER BY threshold",
+      ),
+    ).toEqual([{ threshold: 80 }, { threshold: 95 }, { threshold: 100 }])
+  })
+
   test('a user with no allotment anywhere is unlimited by the budget gate', () => {
     db.run("INSERT INTO users (id, email, password_hash, role, plan, created_at) VALUES ('u2', 'u2@example.com', 'x', 'user', 'free', ?)", NOW)
     const budget = ledger.budgetFor('u2', NOW)

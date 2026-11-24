@@ -118,6 +118,72 @@ export class UsageLedger {
       Date.now(),
     )
     this.totalCostUsd += input.costUsd
+    this.checkBudgetAlerts(input.userId)
+  }
+
+  /**
+   * Records 80/95/100% crossings once per user, window and period. Returns only
+   * the thresholds this call created.
+   */
+  checkBudgetAlerts(
+    userId: string,
+    now = Date.now(),
+  ): Array<{ window: 'monthly' | 'daily'; threshold: number; limitUsd: number; spentUsd: number }> {
+    const budget = this.budgetFor(userId, now)
+    const date = new Date(now)
+    const monthKey = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
+    const dayKey = date.toISOString().slice(0, 10)
+    const windows: Array<{
+      kind: 'monthly' | 'daily'
+      limit: number
+      spent: number
+      periodKey: string
+    }> = []
+    if (budget.limitUsd > 0) {
+      windows.push({ kind: 'monthly', limit: budget.limitUsd, spent: budget.spentUsd, periodKey: monthKey })
+    }
+    if (budget.dailyLimitUsd > 0) {
+      windows.push({
+        kind: 'daily',
+        limit: budget.dailyLimitUsd,
+        spent: budget.spentTodayUsd,
+        periodKey: dayKey,
+      })
+    }
+
+    const created: Array<{
+      window: 'monthly' | 'daily'
+      threshold: number
+      limitUsd: number
+      spentUsd: number
+    }> = []
+    for (const window of windows) {
+      const percent = (window.spent / window.limit) * 100
+      for (const threshold of [80, 95, 100]) {
+        if (percent < threshold - 1e-9) continue
+        const result = this.db.run(
+          `INSERT OR IGNORE INTO budget_alerts
+             (user_id, window_kind, period_key, threshold, limit_usd, spent_usd, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          userId,
+          window.kind,
+          window.periodKey,
+          threshold,
+          window.limit,
+          window.spent,
+          now,
+        )
+        if (result.changes > 0) {
+          created.push({
+            window: window.kind,
+            threshold,
+            limitUsd: window.limit,
+            spentUsd: window.spent,
+          })
+        }
+      }
+    }
+    return created
   }
 
   summary(userId: string, days = 14): UsageSummary {

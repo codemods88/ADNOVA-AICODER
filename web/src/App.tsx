@@ -17,6 +17,15 @@ interface Toast {
   kind: 'ok' | 'err'
 }
 
+interface BudgetView {
+  limitUsd: number
+  spentUsd: number
+  usedPercent: number
+  resetsAt: number
+  dailyLimitUsd: number
+  spentTodayUsd: number
+}
+
 export function App() {
   const [me, setMe] = useState<MeResponse | null>(null)
   const [booting, setBooting] = useState(true)
@@ -26,6 +35,7 @@ export function App() {
     (document.documentElement.dataset.theme as Theme) ?? 'dark',
   )
   const [toasts, setToasts] = useState<Toast[]>([])
+  const [budget, setBudget] = useState<BudgetView | null>(null)
 
   const notify = useCallback((message: string, kind: 'ok' | 'err' = 'ok') => {
     const id = Date.now() + Math.random()
@@ -61,6 +71,70 @@ export function App() {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('adnova.theme', theme)
   }, [theme])
+
+  // Global budget watcher: badge in the top bar and one toast per threshold,
+  // window and period (the key survives reloads so polling cannot spam).
+  useEffect(() => {
+    if (!me) return
+    let cancelled = false
+    const check = async () => {
+      try {
+        const data = await api<{ budget: BudgetView }>('/api/usage')
+        if (cancelled) return
+        setBudget(data.budget)
+        const windows: Array<{
+          window: 'monthly' | 'daily'
+          percent: number
+          spent: number
+          limit: number
+          period: string
+          resets: string
+        }> = []
+        if (data.budget.limitUsd > 0) {
+          windows.push({
+            window: 'monthly',
+            percent: data.budget.usedPercent,
+            spent: data.budget.spentUsd,
+            limit: data.budget.limitUsd,
+            period: new Date(data.budget.resetsAt).toISOString().slice(0, 7),
+            resets: new Date(data.budget.resetsAt).toLocaleDateString(),
+          })
+        }
+        if (data.budget.dailyLimitUsd > 0) {
+          windows.push({
+            window: 'daily',
+            percent: (data.budget.spentTodayUsd / data.budget.dailyLimitUsd) * 100,
+            spent: data.budget.spentTodayUsd,
+            limit: data.budget.dailyLimitUsd,
+            period: new Date().toISOString().slice(0, 10),
+            resets: 'midnight UTC',
+          })
+        }
+        for (const item of windows) {
+          const level = item.percent >= 100 ? 100 : item.percent >= 95 ? 95 : item.percent >= 80 ? 80 : 0
+          if (!level) continue
+          const key = `adnova.budgetAlert.${me.user.id}.${item.window}.${level}.${item.period}`
+          if (localStorage.getItem(key)) continue
+          localStorage.setItem(key, '1')
+          notify(
+            `${item.window === 'daily' ? 'Daily' : 'Monthly'} budget ${level}% used: ` +
+              `$${item.spent.toFixed(2)} of $${item.limit.toFixed(2)}` +
+              (level === 100 ? ' — new runs are blocked' : '') +
+              `. Resets ${item.resets}.`,
+            'err',
+          )
+        }
+      } catch {
+        /* the badge is advisory; ignore transient failures */
+      }
+    }
+    void check()
+    const timer = setInterval(check, 60_000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [me, notify])
 
   const openProject = (next: Project) => {
     setProject(next)
@@ -142,6 +216,30 @@ export function App() {
           </button>
         </nav>
         <div className="topbar-right">
+          {budget && (budget.limitUsd > 0 || budget.dailyLimitUsd > 0) && (() => {
+            const monthly = budget.limitUsd > 0 ? budget.usedPercent : 0
+            const daily =
+              budget.dailyLimitUsd > 0 ? (budget.spentTodayUsd / budget.dailyLimitUsd) * 100 : 0
+            const percent = Math.max(monthly, daily)
+            return (
+              <button
+                className="badge"
+                onClick={() => setView('settings')}
+                title={
+                  `Monthly: $${budget.spentUsd.toFixed(2)} of $${budget.limitUsd.toFixed(2)}` +
+                  (budget.dailyLimitUsd > 0
+                    ? ` · Daily: $${budget.spentTodayUsd.toFixed(2)} of $${budget.dailyLimitUsd.toFixed(2)}`
+                    : '')
+                }
+                style={{
+                  color: percent >= 95 ? '#f97066' : percent >= 80 ? '#fdb022' : undefined,
+                  cursor: 'pointer',
+                }}
+              >
+                {percent >= 80 ? '⚠ ' : ''}Budget {Math.round(percent)}%
+              </button>
+            )
+          })()}
           {view !== 'workspace' && (
             <span className="badge" title="Configured AI models">
               <ChatIcon size={13} />

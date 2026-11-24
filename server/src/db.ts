@@ -132,6 +132,25 @@ CREATE TABLE IF NOT EXISTS budget_blocks (
 CREATE INDEX IF NOT EXISTS idx_budget_blocks_at ON budget_blocks(at);
 `),
   },
+  {
+    version: 7,
+    name: 'budget alerts',
+    up: (db) =>
+      db.exec(`
+CREATE TABLE IF NOT EXISTS budget_alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  window_kind TEXT NOT NULL,
+  period_key TEXT NOT NULL,
+  threshold INTEGER NOT NULL,
+  limit_usd REAL NOT NULL,
+  spent_usd REAL NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(user_id, window_kind, period_key, threshold)
+);
+CREATE INDEX IF NOT EXISTS idx_budget_alerts_created ON budget_alerts(created_at);
+`),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version
