@@ -297,6 +297,7 @@ export class AgentRun {
           temperature: 0.2,
           signal,
           userId: this.options.userId,
+          runId: this.id,
           budget: this.options.budget
             ? {
                 ...this.options.budget,
