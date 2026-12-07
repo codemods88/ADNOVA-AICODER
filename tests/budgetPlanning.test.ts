@@ -40,7 +40,7 @@ afterAll(async () => {
 })
 
 describe('planning-call budget refusal', () => {
-  test('a refused planning call is recorded and visible in admin recentBlocks', async () => {
+  test('a refused planning call never reaches the provider and shows in admin recentBlocks', async () => {
     const config: ProviderConfig = {
       id: 'paid',
       kind: 'openai',
@@ -77,6 +77,8 @@ describe('planning-call budget refusal', () => {
     // so the orchestrator falls back to its deterministic single-task plan.
     const plan = await orchestrator.plan('make a change', { userId: 'u-plan' })
     expect(plan.subtasks).toHaveLength(1)
+    // Refused at the budget gate, so the provider never saw the request.
+    expect(provider.calls).toHaveLength(0)
 
     const overview = ledger.adminOverview()
     expect(overview.blockedLast24h).toBeGreaterThanOrEqual(1)
