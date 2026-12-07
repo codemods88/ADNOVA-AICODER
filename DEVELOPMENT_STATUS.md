@@ -21,7 +21,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | J | Secure project execution | **Partial** | Path confinement, command policy, approvals, env scrubbing, `prlimit` caps, secret-looking content refusal. Per-project secrets are encrypted at rest, injected into commands, the terminal and the preview, and redacted from command output, terminal streams, preview logs, artifacts and tool output. Docker sandbox mode is implemented but **not verified** (no Docker daemon). Local mode is not a security boundary against a determined host-level attacker. |
 | K | Git integration | **Complete** | Init/status/diff/log/branch/commit/revert through the UI and API; push deliberately excluded from the API and approval-gated at the agent level. |
 | L | Usage and cost tracking | **Complete** | Per-run token accounting, cost estimation, per-user/model/day summaries, spend cap enforcement, plan limits (per-plan daily token quota and model allow-list, enforced when a run starts), admin overview. |
-| M | Automated tests | **Complete** | 160 tests across 17 suites, all passing; includes a real-server HTTP suite, schema-migration tests, a preview WebSocket-upgrade test, and a preview-capture test against a scripted DevTools endpoint. |
+| M | Automated tests | **Complete** | 161 tests across 17 suites, all passing; includes a real-server HTTP suite, schema-migration tests, a preview WebSocket-upgrade test, and a preview-capture test against a scripted DevTools endpoint. |
 | N | Installation and deployment documentation | **Complete** | README, INSTALLATION, DEPLOYMENT, DEVELOPMENT, SECURITY, API, MODEL_PROVIDERS, TROUBLESHOOTING, CHANGELOG, CONTRIBUTING. |
 | O | No mandatory paid AI subscriptions | **Complete** | Local-first defaults, spend cap fixed at $0 until changed, no vendor account required. |
 
@@ -36,7 +36,7 @@ honest counterpart to the README and takes precedence if the two disagree.
 | 5. Agents | Twelve roles, orchestrator, approvals, progress, cancellation, file-conflict protection. |
 | 6. Web | Accounts, projects, browser IDE, terminal, isolated workspaces, previews, admin. |
 | 7. Business | Usage ledger, plans/subscriptions, ad campaign pipeline (disabled), privacy separation, admin dashboard. |
-| 8. Testing | Typecheck, 160 tests, production build, browser verification, security review pass. |
+| 8. Testing | Typecheck, 161 tests, production build, browser verification, security review pass. |
 | 9. Release | Docker files, systemd/proxy/Proxmox docs, backup script, changelog, remaining-blockers list. |
 
 ## Verified during this build
@@ -45,7 +45,7 @@ Commands actually run (Bun 1.4.5, Ubuntu 24.04, 3 GB RAM):
 
 - `bun install` — 405 packages, workspace linked.
 - `tsc --noEmit -p tsconfig.json` — clean.
-- `bun test tests` — **160 pass, 0 fail** across 17 suites, including admin, agent, API, browser
+- `bun test tests` — **161 pass, 0 fail** across 17 suites, including admin, agent, API, browser
   capture, budget, gateway, migrations, preview, safety, secrets and tools.
 - `bun run build:web` — production build succeeded (Monaco 3.3 MB chunk, 857 kB gzipped).
 - Server run with the built client on port 3000; demo account and project seeded; agent run
@@ -59,10 +59,12 @@ Commands actually run (Bun 1.4.5, Ubuntu 24.04, 3 GB RAM):
 - **Feature work after the first release:** automated verification now runs every declared
   `typecheck`, `test` and `build` check and reports a Verified/Unverified run badge; per-project
   secrets are encrypted, injected and redacted; the agent can capture the preview through headless
-  Chrome's DevTools protocol; administrators can add and delete model providers; a failed run can be
-  retried on another model from the agent panel; the manager task closes with the run. The first
-  four are covered by the suites above. The preview-capture client was tested against a scripted
-  DevTools endpoint, because no Chromium is installed in this environment.
+  Chrome's DevTools protocol; administrators can add and delete model providers; a failed specialist
+  task hands off once to a debugging agent and the run can recover automatically; a failed run can
+  also be retried on another model from the agent panel; the manager task closes with the run. The
+  first four and the automatic handoff are covered by the suites above; the retry button was
+  exercised in the browser. The preview-capture client was tested against a scripted DevTools
+  endpoint, because no Chromium is installed in this environment.
 - **Desktop shell (Electron 33.2.1):** installed, launched under Xvfb on a virtual display, window
   created, bundled Bun server healthy, client rendered, registration returned 201 and the Projects
   dashboard loaded after reload. Two packaging bugs found and fixed in the process (see below).
