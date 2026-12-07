@@ -265,6 +265,8 @@ describe('server budget reservation lifecycle', () => {
         spent_usd: 5,
         source: 'call',
       })
+      // The sub-agent runs as a child of the admitted run.
+      expect(block?.run_id?.startsWith(`${runId}:`)).toBe(true)
     } finally {
       db.close()
     }

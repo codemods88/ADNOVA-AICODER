@@ -41,6 +41,8 @@ function errorMessage(err: unknown): string {
 
 export interface BudgetBlockRecord {
   userId?: string
+  /** The run whose model call was refused, when known. */
+  runId?: string
   window: 'daily' | 'monthly'
   modelId: string
   limitUsd: number
@@ -56,6 +58,8 @@ export interface GatewayRequest {
   signal?: AbortSignal
   /** Enables the per-user budget check; the gateway resolves it per call. */
   userId?: string
+  /** The agent run making the call, recorded when a budget refuses it. */
+  runId?: string
   /** Falls back to this allowance when the user resolver returns nothing. */
   budget?: BudgetSnapshot
 }
@@ -214,6 +218,7 @@ export class ModelGateway {
       } catch (err) {
         this.options.onBlocked?.({
           userId: request.userId,
+          runId: request.runId,
           window: 'daily',
           modelId: model.id,
           limitUsd: budget.dailyLimitUsd,
@@ -238,6 +243,7 @@ export class ModelGateway {
       if (budget) {
         this.options.onBlocked?.({
           userId: request.userId,
+          runId: request.runId,
           window: 'monthly',
           modelId: model.id,
           limitUsd: budget.limitUsd,
