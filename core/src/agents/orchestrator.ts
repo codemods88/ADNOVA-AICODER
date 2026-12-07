@@ -3,7 +3,7 @@ import type { ModelGateway } from '../gateway'
 import type { CommandRunner } from '../runner'
 import type { ArtifactDraft, SavedArtifact, TokenUsage } from '../types'
 import { EMPTY_USAGE, addUsage } from '../pricing'
-import { AgentRun, type VerificationSummary } from './runtime'
+import { AgentRun, type RunResult, type VerificationSummary } from './runtime'
 import type { PreviewCaptureHook } from '../tools'
 import { EventBus, ROLES, roleDescriptor } from './roles'
 import type { AgentRole } from './roles'
@@ -236,6 +236,101 @@ export class AgentOrchestrator {
       const verifications: VerificationSummary[] = []
       const parallel = run.subtasks.filter((t) => t.parallel)
       const sequential = run.subtasks.filter((t) => !t.parallel)
+      // Handoffs write files, so a parallel task records its failure here and
+      // waits for the whole batch to finish before the handoff starts.
+      const deferredHandoffs = new Map<string, { result: RunResult; role: AgentRole }>()
+
+      const makeAgent = (
+        subtask: Subtask,
+        role: AgentRole,
+        task: string,
+        suffix: string,
+        extra: string,
+      ) => {
+        const context = [options.context, summaries.length ? `Progress so far:\n${summaries.join('\n')}` : '']
+          .filter(Boolean)
+          .join('\n\n')
+        return new AgentRun({
+          role,
+          task,
+          workspace: run.workspace,
+          gateway: this.options.gateway,
+          model: options.model,
+          runner: this.runnerFor(run.projectId),
+          bus: this.bus,
+          signal,
+          autoApprove: this.options.autoApprove,
+          taskId: subtask.id,
+          userId: options.userId,
+          runId: `${run.id}:${subtask.id}${suffix}`,
+          eventRunId: run.id,
+          emitRunFinished: false,
+          context: extra ? `${context}\n\n${extra}` : context,
+          ...runTools,
+        })
+      }
+
+      const finishSubtask = (subtask: Subtask, result: RunResult) => {
+        subtask.status = result.status
+        subtask.summary = result.summary
+        verifications.push(result.verification)
+        if (result.summary) {
+          summaries.push(`${subtask.role} (${subtask.title}): ${result.summary.slice(0, 500)}`)
+        }
+        this.bus.emit({
+          type: 'task_finished',
+          runId: run.id,
+          taskId: subtask.id,
+          role: subtask.role,
+          status: eventStatus(subtask.status),
+          summary: result.summary,
+          at: Date.now(),
+        })
+      }
+
+      const runHandoff = async (
+        subtask: Subtask,
+        failedResult: RunResult,
+        originalRole: AgentRole,
+      ): Promise<RunResult> => {
+        const handoffRole: AgentRole = originalRole === 'debugging' ? 'coding' : 'debugging'
+        this.bus.emit({
+          type: 'task_started',
+          runId: run.id,
+          taskId: subtask.id,
+          role: handoffRole,
+          title: `Handoff: ${subtask.title}`,
+          at: Date.now(),
+        })
+        const handoff = makeAgent(
+          subtask,
+          handoffRole,
+          `The ${originalRole} agent did not complete this task.\n\n` +
+            `Original task:\n${subtask.instructions}\n\n` +
+            `Failure:\n${failedResult.summary.slice(0, 4000)}\n\n` +
+            'Inspect the workspace and the failure output, fix the cause, and complete the original task. ' +
+            'Do not merely restate the failure.',
+          ':handoff',
+          `Agent handoff from ${originalRole} after failure:\n${failedResult.summary.slice(0, 2000)}`,
+        )
+        this.agents.set(`${run.id}:${subtask.id}:handoff`, handoff)
+        const handoffResult = await handoff.run()
+        run.usage = addUsage(run.usage, handoffResult.usage)
+        run.costUsd += handoffResult.costUsd
+        summaries.push(`handoff from ${originalRole} after failure: ${failedResult.summary.slice(0, 500)}`)
+        subtask.role = handoffRole
+        return handoffResult.status === 'success'
+          ? {
+              ...handoffResult,
+              summary: `${handoffResult.summary}\n\nRecovered by the ${handoffRole} handoff after the ${originalRole} agent failed.`,
+            }
+          : {
+              ...handoffResult,
+              summary:
+                `Handoff (${handoffRole}) also failed: ${handoffResult.summary}\n\n` +
+                `Original failure: ${failedResult.summary}`,
+            }
+      }
 
       const runSubtask = async (subtask: Subtask): Promise<void> => {
         if (run.status === 'cancelled') {
@@ -251,50 +346,56 @@ export class AgentOrchestrator {
           title: subtask.title,
           at: Date.now(),
         })
-        const agent = new AgentRun({
-          role: subtask.role,
-          task: subtask.instructions,
-          workspace: run.workspace,
-          gateway: this.options.gateway,
-          model: options.model,
-          runner: this.runnerFor(run.projectId),
-          bus: this.bus,
-          signal,
-          autoApprove: this.options.autoApprove,
-          taskId: subtask.id,
-          userId: options.userId,
-          runId: `${run.id}:${subtask.id}`,
-          eventRunId: run.id,
-          emitRunFinished: false,
-          context: [options.context, summaries.length ? `Progress so far:\n${summaries.join('\n')}` : '']
-            .filter(Boolean)
-            .join('\n\n'),
-          ...runTools,
-        })
+        const agent = makeAgent(subtask, subtask.role, subtask.instructions, '', '')
         this.agents.set(`${run.id}:${subtask.id}`, agent)
         const result = await agent.run()
-        subtask.status = result.status
-        subtask.summary = result.summary
+        const originalRole = subtask.role
         run.usage = addUsage(run.usage, result.usage)
         run.costUsd += result.costUsd
-        if (result.summary) summaries.push(`${subtask.role} (${subtask.title}): ${result.summary.slice(0, 500)}`)
-        verifications.push(result.verification)
+        if (result.summary) {
+          summaries.push(`${originalRole} (${subtask.title}): ${result.summary.slice(0, 500)}`)
+        }
+
+        // A failed specialist gets one handoff to a different agent so the run
+        // can recover instead of waiting for the user to retry it manually.
+        // Budget refusals and cancellations are not recoverable by retrying.
+        if (!canHandoff(run, result, signal)) {
+          finishSubtask(subtask, result)
+          return
+        }
+
         this.bus.emit({
           type: 'task_finished',
           runId: run.id,
           taskId: subtask.id,
-          role: subtask.role,
-          status: eventStatus(subtask.status),
+          role: originalRole,
+          status: 'failed',
           summary: result.summary,
           at: Date.now(),
         })
+        subtask.status = 'failed'
+        subtask.summary = result.summary
+        if (subtask.parallel) {
+          deferredHandoffs.set(subtask.id, { result, role: originalRole })
+          return
+        }
+        finishSubtask(subtask, await runHandoff(subtask, result, originalRole))
       }
 
       const limit = Math.max(1, Math.min(this.options.maxParallel ?? 2, 4))
       const cancelledNow = () => run.status === 'cancelled'
       for (let i = 0; i < parallel.length; i += limit) {
         if (cancelledNow()) break
-        await Promise.all(parallel.slice(i, i + limit).map(runSubtask))
+        const batch = parallel.slice(i, i + limit)
+        await Promise.all(batch.map(runSubtask))
+        // Every task in this batch has stopped, so a handoff can write safely.
+        for (const subtask of batch) {
+          const pending = deferredHandoffs.get(subtask.id)
+          if (!pending) continue
+          deferredHandoffs.delete(subtask.id)
+          if (cancelledNow() || signal?.aborted) continue
+          finishSubtask(subtask, await runHandoff(subtask, pending.result, pending.role))
+        }
       }
       for (const subtask of sequential) {
         if (cancelledNow()) break
@@ -313,14 +414,26 @@ export class AgentOrchestrator {
           verifiedChecks.length > 0 &&
           verifications.every((item) => item.checks.length === 0 || item.verified),
       }
+      const runSummary =
+        run.status === 'success'
+          ? summaries.join('\n') || 'Completed'
+          : 'One or more agent tasks did not complete. Inspect the activity log for details.'
+      // The manager task is announced when planning starts; close it with the run
+      // so it cannot remain "running" after the run has finished.
+      this.bus.emit({
+        type: 'task_finished',
+        runId: run.id,
+        taskId: 'plan',
+        role: 'manager',
+        status: eventStatus(run.status),
+        summary: runSummary,
+        at: Date.now(),
+      })
       this.bus.emit({
         type: 'run_finished',
         runId: run.id,
         status: eventStatus(run.status),
-        summary:
-          run.status === 'success'
-            ? summaries.join('\n') || 'Completed'
-            : 'One or more agent tasks did not complete. Inspect the activity log for details.',
+        summary: runSummary,
         verified: run.verification.verified,
         checks: run.verification.checks,
         at: Date.now(),
@@ -328,11 +441,21 @@ export class AgentOrchestrator {
     } catch (err) {
       run.status = 'failed'
       run.finishedAt = Date.now()
+      const message = err instanceof Error ? err.message : String(err)
       this.bus.emit({
         type: 'error',
         runId: run.id,
-        message: err instanceof Error ? err.message : String(err),
+        message,
         fatal: true,
+        at: Date.now(),
+      })
+      this.bus.emit({
+        type: 'task_finished',
+        runId: run.id,
+        taskId: 'plan',
+        role: 'manager',
+        status: 'failed',
+        summary: message,
         at: Date.now(),
       })
       this.bus.emit({
@@ -348,6 +471,16 @@ export class AgentOrchestrator {
       }
     }
   }
+}
+
+function canHandoff(
+  run: OrchestratorRun,
+  result: RunResult,
+  signal?: AbortSignal,
+): boolean {
+  if (result.status !== 'failed' || run.status === 'cancelled' || signal?.aborted) return false
+  // These failures need an administrator or the user, not another agent.
+  return !/budget|spend limit|allotment|spend cap|quota/i.test(result.summary)
 }
 
 function eventStatus(status: Subtask['status'] | OrchestratorRun['status']): 'success' | 'failed' | 'cancelled' {

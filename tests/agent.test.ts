@@ -241,9 +241,188 @@ describe('multi-agent orchestration', () => {
     expect(finished.subtasks.every((task) => task.status === 'success')).toBe(true)
     expect(await readFile(join(root, 'notes.md'), 'utf8')).toContain('# Notes')
     expect(events.some((event) => event.type === 'task_started')).toBe(true)
+    const managerFinished = events.find(
+      (event) => event.type === 'task_finished' && event.taskId === 'plan',
+    )
+    expect(managerFinished && managerFinished.type === 'task_finished' ? managerFinished.status : null).toBe(
+      'success',
+    )
     expect(events.filter((event) => event.type === 'run_finished')).toHaveLength(1)
     // Sub-agent work is published under the parent run id so clients see it.
     expect(events.some((event) => event.type === 'tool_call' && event.runId === run.id)).toBe(true)
+  })
+
+  test('hands a failed task off to a debugging agent and recovers', async () => {
+    const dir = join(root, 'handoff-verify')
+    await mkdir(dir, { recursive: true })
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'handoff', scripts: { typecheck: 'node check.js' } }),
+    )
+    await writeFile(
+      join(dir, 'check.js'),
+      [
+        "const fs = require('node:fs')",
+        "if (!fs.existsSync('fixed.txt')) { console.error('fixed.txt is missing'); process.exit(1) }",
+        "console.log('typecheck ok')",
+      ].join('\n'),
+    )
+
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+    const writeCall = (id: string, path: string, content: string) => ({
+      id,
+      type: 'function' as const,
+      function: { name: 'write_file', arguments: JSON.stringify({ path, content }) },
+    })
+    const orchestrator = new AgentOrchestrator({
+      gateway: makeGateway([
+        {
+          text: JSON.stringify({
+            summary: 'Add notes and fix the check',
+            subtasks: [
+              { role: 'coding', title: 'Add notes', instructions: 'Create notes.md', parallel: false },
+            ],
+          }),
+        },
+        { toolCalls: [writeCall('h1', 'notes.md', '# Notes\n')] },
+        { text: 'Added notes.md' },
+        { text: 'I could not fix the check' },
+        { toolCalls: [writeCall('h2', 'fixed.txt', 'done\n')] },
+        { text: 'Added fixed.txt and the check passes' },
+      ]),
+      runner: new LocalCommandRunner({ cwd: dir, env: { PATH: process.env.PATH ?? '' } }),
+      bus,
+      autoApprove: true,
+    })
+
+    const run = orchestrator.start({
+      projectId: 'prj_handoff',
+      workspace: dir,
+      task: 'Add notes and fix the check',
+    })
+    const finished = await waitForRun(orchestrator, run.id, 15_000)
+
+    expect(finished.status).toBe('success')
+    expect(finished.subtasks[0]!.status).toBe('success')
+    expect(finished.subtasks[0]!.role).toBe('debugging')
+    expect(finished.verification.verified).toBe(true)
+
+    const starts = events.filter(
+      (event): event is Extract<AgentEvent, { type: 'task_started' }> => event.type === 'task_started',
+    )
+    expect(starts.some((event) => event.role === 'coding' && event.taskId !== 'plan')).toBe(true)
+    expect(
+      starts.some((event) => event.role === 'debugging' && event.title.startsWith('Handoff:')),
+    ).toBe(true)
+
+    const taskEnds = events.filter(
+      (event): event is Extract<AgentEvent, { type: 'task_finished' }> =>
+        event.type === 'task_finished' && event.taskId !== 'plan',
+    )
+    expect(taskEnds.map((event) => event.status)).toEqual(['failed', 'success'])
+    // The handoff saw the real verification failure instead of blindly retrying.
+    expect(
+      provider.calls.some((call) =>
+        call.messages.some((message) => message.content.includes('Verification failed')),
+      ),
+    ).toBe(true)
+  })
+
+  test('serialises a writing handoff after parallel read-only tasks finish', async () => {
+    const dir = join(root, 'handoff-parallel')
+    await mkdir(dir, { recursive: true })
+    const writeCall = (id: string, path: string, content: string) => ({
+      id,
+      type: 'function' as const,
+      function: { name: 'write_file', arguments: JSON.stringify({ path, content }) },
+    })
+
+    class ParallelProvider extends MockProvider {
+      override async *chat(request: any) {
+        this.calls.push(request)
+        const system = String(request.messages[0]?.content ?? '')
+        if (system.includes('Manager Agent')) {
+          yield {
+            delta: JSON.stringify({
+              summary: 'Review in parallel',
+              subtasks: [
+                { role: 'research', title: 'Research', instructions: 'Inspect the project', parallel: true },
+                { role: 'security', title: 'Audit', instructions: 'Review the project', parallel: true },
+              ],
+            }),
+          }
+          return
+        }
+        if (system.includes('Research Agent')) {
+          throw new Error('research model unavailable')
+        }
+        if (system.includes('Security Review Agent')) {
+          await Bun.sleep(250)
+          yield { delta: 'Security review complete' }
+          return
+        }
+        if (system.includes('Debugging Agent')) {
+          const sawToolResult = request.messages.some((message: any) => message.role === 'tool')
+          if (!sawToolResult) {
+            yield { toolCalls: [writeCall('hp1', 'handoff.txt', 'fixed\n')] }
+            return
+          }
+          yield { delta: 'Wrote handoff.txt' }
+          return
+        }
+        yield { delta: 'ok' }
+      }
+    }
+
+    const parallelProvider = new ParallelProvider('mock')
+    const config = {
+      id: 'mock',
+      kind: 'mock' as const,
+      label: 'Mock',
+      baseUrl: 'mock://local',
+      enabled: true,
+      models: [{ name: 'mock-coder' }],
+    }
+    const parallelGateway = new ModelGateway({
+      models: defaultModelsFor(config),
+      providers: [parallelProvider],
+      spendLimitUsd: 0,
+      maxRetries: 0,
+    })
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+    const orchestrator = new AgentOrchestrator({
+      gateway: parallelGateway,
+      runner: new LocalCommandRunner({ cwd: dir, env: { PATH: process.env.PATH ?? '' } }),
+      bus,
+      autoApprove: true,
+    })
+
+    const run = orchestrator.start({ projectId: 'prj_parallel', workspace: dir, task: 'Review' })
+    const finished = await waitForRun(orchestrator, run.id, 15_000)
+    expect(finished.status).toBe('success')
+
+    const research = finished.subtasks.find((task) => task.title === 'Research')!
+    const security = finished.subtasks.find((task) => task.title === 'Audit')!
+    expect(research.status).toBe('success')
+    expect(research.role).toBe('debugging')
+    expect(security.status).toBe('success')
+
+    const handoffStart = events.findIndex(
+      (event) => event.type === 'task_started' && event.taskId === research.id && event.role === 'debugging',
+    )
+    const securityEnd = events.findIndex(
+      (event) =>
+        event.type === 'task_finished' &&
+        event.taskId === security.id &&
+        event.status === 'success',
+    )
+    expect(securityEnd).toBeGreaterThan(-1)
+    expect(handoffStart).toBeGreaterThan(securityEnd)
+    expect(await readFile(join(dir, 'handoff.txt'), 'utf8')).toBe('fixed\n')
   })
 
   test('falls back to a single coding task when planning output is unusable', async () => {
