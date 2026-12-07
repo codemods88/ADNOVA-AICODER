@@ -1,5 +1,5 @@
 import type { Db } from './db'
-import type { TokenUsage } from '@adnova/core'
+import type { EventBus, TokenUsage } from '@adnova/core'
 
 export interface UsageSummary {
   promptTokens: number
@@ -365,6 +365,13 @@ export class UsageLedger {
 
   releaseRun(runId: string): void {
     this.db.run('DELETE FROM budget_reservations WHERE run_id = ?', runId)
+  }
+
+  /** Give a finished run's admission reservation back to the account. */
+  releaseReservationsOnFinish(bus: EventBus): void {
+    bus.subscribe((event) => {
+      if (event.type === 'run_finished') this.releaseRun(event.runId)
+    })
   }
 
   /** Audit trail for model calls refused by a budget. */
