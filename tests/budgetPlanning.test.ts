@@ -141,14 +141,12 @@ describe('planning-call budget refusal', () => {
       onBlocked: (block) => ledger.recordBlock(block),
     })
     const bus = new EventBus()
+    // The same release wiring the server attaches to its event bus.
+    ledger.releaseReservationsOnFinish(bus)
     let resolveFinished!: () => void
     const finished = new Promise<void>((resolve) => (resolveFinished = resolve))
-    // Mirrors the server's run_finished subscriber: the run stops holding its allowance.
     bus.subscribe((event) => {
-      if (event.type === 'run_finished' && event.runId === runId) {
-        ledger.releaseRun(runId)
-        resolveFinished()
-      }
+      if (event.type === 'run_finished' && event.runId === runId) resolveFinished()
     })
     const orchestrator = new AgentOrchestrator({
       gateway,
