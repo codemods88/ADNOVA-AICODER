@@ -294,6 +294,7 @@ describe('projects, files and git', () => {
     const status = await client.request(`/api/projects/${projectId}/git/status`)
     expect(status.status).toBe(200)
     expect(status.body.isRepo).toBe(true)
+    expect(status.body.branch).toBe('main')
     expect(status.body.changes.length).toBeGreaterThan(0)
 
     const commit = await client.request(`/api/projects/${projectId}/git/commit`, {

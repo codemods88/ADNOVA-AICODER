@@ -313,14 +313,26 @@ export class AgentOrchestrator {
           verifiedChecks.length > 0 &&
           verifications.every((item) => item.checks.length === 0 || item.verified),
       }
+      const runSummary =
+        run.status === 'success'
+          ? summaries.join('\n') || 'Completed'
+          : 'One or more agent tasks did not complete. Inspect the activity log for details.'
+      // The manager task is announced when planning starts; close it with the run
+      // so it cannot remain "running" after the run has finished.
+      this.bus.emit({
+        type: 'task_finished',
+        runId: run.id,
+        taskId: 'plan',
+        role: 'manager',
+        status: eventStatus(run.status),
+        summary: runSummary,
+        at: Date.now(),
+      })
       this.bus.emit({
         type: 'run_finished',
         runId: run.id,
         status: eventStatus(run.status),
-        summary:
-          run.status === 'success'
-            ? summaries.join('\n') || 'Completed'
-            : 'One or more agent tasks did not complete. Inspect the activity log for details.',
+        summary: runSummary,
         verified: run.verification.verified,
         checks: run.verification.checks,
         at: Date.now(),
@@ -328,11 +340,21 @@ export class AgentOrchestrator {
     } catch (err) {
       run.status = 'failed'
       run.finishedAt = Date.now()
+      const message = err instanceof Error ? err.message : String(err)
       this.bus.emit({
         type: 'error',
         runId: run.id,
-        message: err instanceof Error ? err.message : String(err),
+        message,
         fatal: true,
+        at: Date.now(),
+      })
+      this.bus.emit({
+        type: 'task_finished',
+        runId: run.id,
+        taskId: 'plan',
+        role: 'manager',
+        status: 'failed',
+        summary: message,
         at: Date.now(),
       })
       this.bus.emit({

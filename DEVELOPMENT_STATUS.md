@@ -1,6 +1,6 @@
 # Development status
 
-Updated: 2026-11-24 · Version 0.1.0 · Branch `ad-nova-development`
+Updated: 2026-12-07 · Version 0.1.0 · Branch `ad-nova-development`
 
 This file records what is genuinely complete, what was tested, and what is missing. It is the
 honest counterpart to the README and takes precedence if the two disagree.
@@ -45,8 +45,8 @@ Commands actually run (Bun 1.4.5, Ubuntu 24.04, 3 GB RAM):
 
 - `bun install` — 405 packages, workspace linked.
 - `tsc --noEmit -p tsconfig.json` — clean.
-- `bun test tests` — **108 pass, 0 fail, 472 assertions** across admin, agent, API, browser capture,
-  gateway, migrations, preview, safety, secrets and tools suites.
+- `bun test tests` — **160 pass, 0 fail** across 17 suites, including admin, agent, API, browser
+  capture, budget, gateway, migrations, preview, safety, secrets and tools.
 - `bun run build:web` — production build succeeded (Monaco 3.3 MB chunk, 857 kB gzipped).
 - Server run with the built client on port 3000; demo account and project seeded; agent run
   completed; static preview started and rendered inside the IDE iframe (browser screenshot
@@ -59,9 +59,10 @@ Commands actually run (Bun 1.4.5, Ubuntu 24.04, 3 GB RAM):
 - **Feature work after the first release:** automated verification now runs every declared
   `typecheck`, `test` and `build` check and reports a Verified/Unverified run badge; per-project
   secrets are encrypted, injected and redacted; the agent can capture the preview through headless
-  Chrome's DevTools protocol; administrators can add and delete model providers. Each is covered by
-  the suites above. The preview-capture client was tested against a scripted DevTools endpoint,
-  because no Chromium is installed in this environment.
+  Chrome's DevTools protocol; administrators can add and delete model providers; a failed run can be
+  retried on another model from the agent panel; the manager task closes with the run. The first
+  four are covered by the suites above. The preview-capture client was tested against a scripted
+  DevTools endpoint, because no Chromium is installed in this environment.
 - **Desktop shell (Electron 33.2.1):** installed, launched under Xvfb on a virtual display, window
   created, bundled Bun server healthy, client rendered, registration returned 201 and the Projects
   dashboard loaded after reload. Two packaging bugs found and fixed in the process (see below).

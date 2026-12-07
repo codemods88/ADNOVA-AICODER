@@ -236,11 +236,13 @@ export function WorkspaceScreen({
     [addActivity, onUsageChanged],
   )
 
-  const send = async (text: string) => {
-    setMessages((current) => [
-      ...current,
-      { id: `u-${Date.now()}`, role: 'user', text, at: Date.now() },
-    ])
+  const send = async (text: string, recordUser = true) => {
+    if (recordUser) {
+      setMessages((current) => [
+        ...current,
+        { id: `u-${Date.now()}`, role: 'user', text, at: Date.now() },
+      ])
+    }
     setActivity([])
     setTasks([])
     setUsage({ tokens: 0, costUsd: 0 })
@@ -586,6 +588,14 @@ export function WorkspaceScreen({
           onAnswer={(callId, reply) => void answer(callId, reply)}
           onReview={runId ? () => setReviewOpen(true) : undefined}
           onRestore={runId ? () => void restoreRun() : undefined}
+          onRetry={
+            messages.some((message) => message.role === 'user')
+              ? () => {
+                  const lastUser = [...messages].reverse().find((message) => message.role === 'user')
+                  if (lastUser) void send(lastUser.text, false)
+                }
+              : undefined
+          }
         />
         <div style={{ padding: '8px 12px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--muted)' }}>
           <span>Spend cap {formatMoney(me.spendLimitUsd)}</span>

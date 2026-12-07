@@ -241,6 +241,12 @@ describe('multi-agent orchestration', () => {
     expect(finished.subtasks.every((task) => task.status === 'success')).toBe(true)
     expect(await readFile(join(root, 'notes.md'), 'utf8')).toContain('# Notes')
     expect(events.some((event) => event.type === 'task_started')).toBe(true)
+    const managerFinished = events.find(
+      (event) => event.type === 'task_finished' && event.taskId === 'plan',
+    )
+    expect(managerFinished && managerFinished.type === 'task_finished' ? managerFinished.status : null).toBe(
+      'success',
+    )
     expect(events.filter((event) => event.type === 'run_finished')).toHaveLength(1)
     // Sub-agent work is published under the parent run id so clients see it.
     expect(events.some((event) => event.type === 'tool_call' && event.runId === run.id)).toBe(true)

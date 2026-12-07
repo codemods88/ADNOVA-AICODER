@@ -38,6 +38,9 @@ export function Explorer({
   const [git, setGit] = useState<GitStatus | null>(null)
   const [commitMessage, setCommitMessage] = useState('')
   const [committing, setCommitting] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [newPath, setNewPath] = useState('')
+  const [creatingBusy, setCreatingBusy] = useState(false)
 
   const loadTree = useCallback(async () => {
     setLoading(true)
@@ -128,6 +131,27 @@ export function Explorer({
     }
   }
 
+  const createFile = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const path = newPath.trim()
+    if (!path || creatingBusy) return
+    setCreatingBusy(true)
+    try {
+      await api(`/api/projects/${projectId}/file`, {
+        method: 'PUT',
+        body: { path, content: '' },
+      })
+      await loadTree()
+      await open(path)
+      setNewPath('')
+      setCreating(false)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not create file', 'err')
+    } finally {
+      setCreatingBusy(false)
+    }
+  }
+
   const commit = async () => {
     if (!commitMessage.trim()) return
     setCommitting(true)
@@ -174,25 +198,46 @@ export function Explorer({
                 <button
                   className="btn btn-ghost btn-sm"
                   title="New file"
-                  onClick={async () => {
-                    const path = window.prompt('New file path (e.g. src/app.ts)')
-                    if (!path) return
-                    try {
-                      await api(`/api/projects/${projectId}/file`, {
-                        method: 'PUT',
-                        body: { path, content: '' },
-                      })
-                      await loadTree()
-                      await open(path)
-                    } catch (err) {
-                      notify(err instanceof Error ? err.message : 'Could not create file', 'err')
-                    }
-                  }}
+                  aria-label="New file"
+                  onClick={() => setCreating(true)}
                 >
                   +
                 </button>
               </div>
             </div>
+            {creating && (
+              <form className="stack" style={{ padding: 10, gap: 6 }} onSubmit={createFile}>
+                <input
+                  className="input"
+                  value={newPath}
+                  onChange={(event) => setNewPath(event.target.value)}
+                  placeholder="Path (e.g. src/app.ts)"
+                  aria-label="New file path"
+                  autoFocus
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      setCreating(false)
+                      setNewPath('')
+                    }
+                  }}
+                />
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btn btn-sm btn-primary" type="submit" disabled={!newPath.trim() || creatingBusy}>
+                    {creatingBusy ? 'Creating…' : 'Create'}
+                  </button>
+                  <button
+                    className="btn btn-sm"
+                    type="button"
+                    onClick={() => {
+                      setCreating(false)
+                      setNewPath('')
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
             {loading && <div style={{ padding: 12 }} className="dim">Loading…</div>}
             {!loading && visible.length === 0 && (
               <div style={{ padding: 12 }} className="dim">This project has no files yet.</div>
