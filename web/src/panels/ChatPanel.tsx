@@ -66,6 +66,7 @@ export function ChatPanel({
   onAnswer,
   onReview,
   onRestore,
+  onRetry,
 }: {
   models: ModelInfo[]
   modelId: string
@@ -88,6 +89,8 @@ export function ChatPanel({
   onAnswer: (callId: string, answer: string | null) => void
   onReview?: () => void
   onRestore?: () => void
+  /** Re-runs the last request with the model currently selected above. */
+  onRetry?: () => void
 }) {
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState('')
@@ -150,6 +153,15 @@ export function ChatPanel({
                 Restore
               </button>
             )}
+            {onRetry && (status === 'failed' || status === 'cancelled') && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={onRetry}
+                title="Run the last request again with the model selected above"
+              >
+                Retry
+              </button>
+            )}
             {onReview && (status === 'success' || status === 'failed' || status === 'cancelled') && (
               <button
                 className="btn btn-ghost btn-sm"
@@ -193,12 +205,22 @@ export function ChatPanel({
             onChange={(event) => onModelChange(event.target.value)}
             style={{ flex: 1 }}
           >
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.label}
-                {model.local ? ' · local' : model.available === false ? ' · add API key' : model.inputPerMTokens ? ' · paid' : ''}
-              </option>
-            ))}
+            {models.map((model) => {
+              const suffix = model.local
+                ? /(?:^|\s)·\s*local\b/i.test(model.label)
+                  ? ''
+                  : ' · local'
+                : model.available === false
+                  ? ' · add API key'
+                  : model.inputPerMTokens
+                    ? ' · paid'
+                    : ''
+              return (
+                <option key={model.id} value={model.id}>
+                  {model.label}{suffix}
+                </option>
+              )
+            })}
           </select>
         </div>
         {activeModel && (

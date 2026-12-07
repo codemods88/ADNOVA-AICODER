@@ -56,7 +56,9 @@ export class GitService {
       ahead = Number(match[2])
     }
     return {
-      branch: branchResult.output || 'main',
+      // A repository with no commits has no HEAD yet; git prints a fatal error
+      // instead of a branch name.
+      branch: branchResult.ok && branchResult.output ? branchResult.output : 'main',
       changes,
       ahead,
       behind,
