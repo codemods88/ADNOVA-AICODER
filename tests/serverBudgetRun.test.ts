@@ -126,9 +126,6 @@ beforeAll(async () => {
       ADNOVA_ADMIN_EMAIL: 'root@adnova.test',
       ADNOVA_ADMIN_PASSWORD: 'rootpassword123',
       ADNOVA_SESSION_TTL_HOURS: '2',
-      // Leave no free local models, so an exhausted budget refuses rather than
-      // soft-landing onto Ollama.
-      OLLAMA_MODELS: '',
       NODE_ENV: 'test',
     },
     stdout: 'ignore',
@@ -174,6 +171,9 @@ describe('server budget reservation lifecycle', () => {
       },
     })
     expect(provider.status).toBe(200)
+    // Remove the seeded local provider so the exhausted account has no free
+    // model to soft-land on and the sub-agent call is refused outright.
+    expect((await admin.request('/api/providers/ollama', { method: 'DELETE' })).status).toBe(200)
     const modelId = 'paid:server-budget-coder'
     expect(
       (
@@ -233,14 +233,38 @@ describe('server budget reservation lifecycle', () => {
 
       const deadline = Date.now() + 10_000
       let remaining: unknown = {}
+      let status: string | undefined
       while (Date.now() < deadline) {
         remaining = db.get('SELECT run_id FROM budget_reservations WHERE run_id = ?', runId)
-        if (!remaining) break
+        status = db.get<{ status: string }>('SELECT status FROM agent_runs WHERE id = ?', runId)?.status
+        if (!remaining && status === 'failed') break
         await Bun.sleep(50)
       }
       expect(remaining).toBeNull()
-      // Only the planner reached the provider; the sub-agent was refused.
+      expect(status).toBe('failed')
+      // Only the planner reached the provider; the sub-agent was refused and
+      // the gateway recorded that refusal.
       expect(providerCalls).toBe(1)
+      const block = db.get<{
+        window_kind: string
+        model_id: string
+        limit_usd: number
+        spent_usd: number
+        run_id: string | null
+        source: string | null
+      }>(
+        `SELECT window_kind, model_id, limit_usd, spent_usd, run_id, source
+           FROM budget_blocks WHERE user_id = ? AND model_id = ? ORDER BY id DESC LIMIT 1`,
+        userId,
+        modelId,
+      )
+      expect(block).toMatchObject({
+        window_kind: 'monthly',
+        model_id: modelId,
+        limit_usd: 2,
+        spent_usd: 5,
+        source: 'call',
+      })
     } finally {
       db.close()
     }
