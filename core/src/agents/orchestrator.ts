@@ -409,6 +409,9 @@ export class AgentOrchestrator {
         const originalRole = subtask.role
         run.usage = addUsage(run.usage, result.usage)
         run.costUsd += result.costUsd
+        if (result.summary) {
+          summaries.push(`${originalRole} (${subtask.title}): ${result.summary.slice(0, 500)}`)
+        }
 
         // A failed specialist gets one handoff to a different agent so the run
         // can recover instead of waiting for the user to retry it manually.
@@ -514,6 +517,15 @@ export class AgentOrchestrator {
         status: 'failed',
         summary: message,
         at,
+      })
+      this.bus.emit({
+        type: 'task_finished',
+        runId: run.id,
+        taskId: 'plan',
+        role: 'manager',
+        status: 'failed',
+        summary: message,
+        at: Date.now(),
       })
       this.bus.emit({
         type: 'run_finished',
