@@ -172,7 +172,7 @@ ALTER TABLE budget_blocks ADD COLUMN run_id TEXT;
 ALTER TABLE budget_blocks ADD COLUMN source TEXT NOT NULL DEFAULT 'call';
 `),
   },
-<<<<<<< HEAD
+
   {
     version: 9,
     name: 'personal providers and independent budgets',
@@ -204,8 +204,15 @@ ALTER TABLE api_tokens ADD COLUMN scopes_json TEXT NOT NULL DEFAULT '["all"]';
 ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER;
 `),
   },
-=======
->>>>>>> origin/main
+  {
+    version: 11,
+    name: 'api token scopes and expiration',
+    up: (db) =>
+      db.exec(`
+ALTER TABLE api_tokens ADD COLUMN scopes_json TEXT NOT NULL DEFAULT '["all"]';
+ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER;
+`),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version

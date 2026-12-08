@@ -1,6 +1,5 @@
-/**
+﻿/**
  * Path safety and command policy shared by the desktop, web and CLI runtimes.
-<<<<<<< HEAD
  * `resolveInside` is pure; `assertNoSymlinkEscape` inspects the filesystem so a
  * symlink cannot turn an otherwise safe path into an escape.
  */
@@ -8,11 +7,10 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative as relativePath } from 'node:path'
 
-=======
+/**
  * Everything here is pure so it can be unit tested without a filesystem.
  */
 
->>>>>>> origin/main
 export class PathViolationError extends Error {
   constructor(message: string) {
     super(message)
@@ -26,7 +24,6 @@ export class PathViolationError extends Error {
  */
 export function resolveInside(root: string, candidate: string): string {
   const normalisedRoot = root.replace(/\\/g, '/').replace(/\/+$/, '')
-<<<<<<< HEAD
   let decoded: string
   try {
     decoded = decodeURIComponent(candidate)
@@ -35,9 +32,6 @@ export function resolveInside(root: string, candidate: string): string {
     decoded = candidate
   }
   const cleaned = decoded.replace(/\\/g, '/').replace(/^\/+/, '')
-=======
-  const cleaned = decodeURIComponent(candidate).replace(/\\/g, '/').replace(/^\/+/, '')
->>>>>>> origin/main
   if (cleaned.includes('\u0000')) {
     throw new PathViolationError('Path contains a null byte')
   }
@@ -58,7 +52,6 @@ export function resolveInside(root: string, candidate: string): string {
   return resolved
 }
 
-<<<<<<< HEAD
 function realOrSelf(path: string): string {
   try {
     return realpathSync(path)
@@ -89,8 +82,6 @@ export function assertNoSymlinkEscape(root: string, resolved: string): void {
   throw new PathViolationError(`Path escapes the workspace through a symlink: ${resolved}`)
 }
 
-=======
->>>>>>> origin/main
 export interface CommandPolicyResult {
   allowed: boolean
   requiresApproval: boolean
@@ -110,11 +101,8 @@ const ALWAYS_BLOCKED = [
 
 const NEEDS_APPROVAL = [
   /\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+)+/,
-<<<<<<< HEAD
   /\brm\s+(?:--recursive|--force|--dir)\b/,
   /\bfind\b[^\n]*\s-delete\b/,
-=======
->>>>>>> origin/main
   /\bgit\s+push\b/,
   /\bgit\s+reset\s+--hard\b/,
   /\bgit\s+clean\s+-[a-zA-Z]*f/,
@@ -135,14 +123,11 @@ const NEEDS_APPROVAL = [
   /\bchmod\s+777\b/,
 ]
 
-<<<<<<< HEAD
 /**
  * Classifies a shell command before it runs. This is a best-effort guard, not a
  * sandbox: rely on container sandboxing for a hard boundary.
  */
-=======
 /** Classifies a shell command before it runs. */
->>>>>>> origin/main
 export function classifyCommand(command: string, docsOnly = false): CommandPolicyResult {
   const cmd = command.trim()
   if (!cmd) return { allowed: false, requiresApproval: false, reason: 'Empty command' }

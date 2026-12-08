@@ -9,10 +9,7 @@ import type {
   SavedArtifact,
   TokenUsage,
 } from '../types'
-<<<<<<< HEAD
 import { GatewayError } from '../types'
-=======
->>>>>>> origin/main
 import { EMPTY_USAGE, addUsage } from '../pricing'
 import { AgentRun, type RunResult, type VerificationSummary } from './runtime'
 import type { PreviewCaptureHook } from '../tools'
@@ -43,7 +40,6 @@ export interface OrchestratorRun {
   model?: string
   createdAt: number
   finishedAt?: number
-<<<<<<< HEAD
   /** Per-run cost ceiling in USD; 0 means inherit account limits. */
   maxCostUsd?: number
   /** Per-run token ceiling; 0 means inherit account limits. */
@@ -52,8 +48,6 @@ export interface OrchestratorRun {
   maxSteps?: number
   /** Per-run hard timeout in ms; 0 means default 10 minutes. */
   maxDurationMs?: number
-=======
->>>>>>> origin/main
 }
 
 export interface RunToolContext {
@@ -64,11 +58,8 @@ export interface RunToolContext {
   githubApiBase?: string
   capturePreview?: PreviewCaptureHook
   redact?: (text: string) => string
-<<<<<<< HEAD
   /** Root directory of the AD NOVA installation for self-improvement tools. */
   adnovaRoot?: string
-=======
->>>>>>> origin/main
 }
 
 export interface OrchestratorOptions {
@@ -83,11 +74,7 @@ export interface OrchestratorOptions {
 }
 
 const PLAN_PROMPT = `Return JSON only: {"summary": string, "subtasks": [{"role": string, "title": string, "instructions": string, "parallel": boolean}]}
-<<<<<<< HEAD
 Choose roles from: research, planning, architecture, frontend, backend, database, coding, testing, debugging, security, documentation, self_improvement.
-=======
-Choose roles from: research, planning, architecture, frontend, backend, database, coding, testing, debugging, security, documentation.
->>>>>>> origin/main
 Use one or two subtasks for small changes. Only mark a subtask parallel when it does not write files.`
 
 /**
@@ -226,7 +213,6 @@ export class AgentOrchestrator {
       if (parsed && parsed.subtasks.length) {
         return { summary: parsed.summary, subtasks: withIds(parsed.subtasks) }
       }
-<<<<<<< HEAD
     } catch (err) {
       // Cancellation and oversized context cannot be fixed by planning again.
       // A budget refusal intentionally falls back: the sub-agent's call is
@@ -237,9 +223,6 @@ export class AgentOrchestrator {
       ) {
         throw err
       }
-=======
-    } catch {
->>>>>>> origin/main
       /* fall through to the deterministic single-agent plan */
     }
     return {
@@ -266,7 +249,6 @@ export class AgentOrchestrator {
     images?: ChatImage[]
     signal?: AbortSignal
     userId?: string
-<<<<<<< HEAD
     /** Per-run cost ceiling in USD; 0 means inherit account limits. */
     maxCostUsd?: number
     /** Per-run token ceiling; 0 means inherit account limits. */
@@ -275,8 +257,6 @@ export class AgentOrchestrator {
     maxSteps?: number
     /** Per-run hard timeout in ms; 0 means default 10 minutes. */
     maxDurationMs?: number
-=======
->>>>>>> origin/main
   }): OrchestratorRun {
     const run: OrchestratorRun = {
       id: options.runId ?? `arun_${randomUUID().slice(0, 12)}`,
@@ -305,13 +285,10 @@ export class AgentOrchestrator {
       images?: ChatImage[]
       signal?: AbortSignal
       userId?: string
-<<<<<<< HEAD
       maxCostUsd?: number
       maxTokens?: number
       maxSteps?: number
       maxDurationMs?: number
-=======
->>>>>>> origin/main
     },
   ): Promise<void> {
     const signal = options.signal
@@ -378,13 +355,10 @@ export class AgentOrchestrator {
           emitRunFinished: false,
           context: extra ? `${context}\n\n${extra}` : context,
           images: options.images,
-<<<<<<< HEAD
           maxCostUsd: options.maxCostUsd,
           maxTokens: options.maxTokens,
           maxSteps: options.maxSteps,
           maxDurationMs: options.maxDurationMs,
-=======
->>>>>>> origin/main
           ...runTools,
         })
       }
@@ -471,12 +445,6 @@ export class AgentOrchestrator {
         const originalRole = subtask.role
         run.usage = addUsage(run.usage, result.usage)
         run.costUsd += result.costUsd
-<<<<<<< HEAD
-=======
-        if (result.summary) {
-          summaries.push(`${originalRole} (${subtask.title}): ${result.summary.slice(0, 500)}`)
-        }
->>>>>>> origin/main
 
         // A failed specialist gets one handoff to a different agent so the run
         // can recover instead of waiting for the user to retry it manually.
@@ -567,7 +535,6 @@ export class AgentOrchestrator {
       run.finishedAt = Date.now()
       const message = err instanceof Error ? err.message : String(err)
       const at = Date.now()
-<<<<<<< HEAD
       // A fatal planning error leaves no subtasks; record one so the failure is
       // visible in the run view instead of appearing as an empty run.
       if (!run.subtasks.length) {
@@ -583,8 +550,6 @@ export class AgentOrchestrator {
           },
         ]
       }
-=======
->>>>>>> origin/main
       this.bus.emit({
         type: 'error',
         runId: run.id,

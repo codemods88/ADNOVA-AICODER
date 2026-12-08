@@ -9,10 +9,7 @@ import type {
   ToolCall,
   ToolDefinition,
 } from '../types'
-<<<<<<< HEAD
 import { GatewayError } from '../types'
-=======
->>>>>>> origin/main
 import type { ModelGateway } from '../gateway'
 import type { CommandRunner } from '../runner'
 import { ToolRegistry, toolDefinitions } from '../tools'
@@ -74,15 +71,12 @@ export interface AgentRunOptions {
     dailyLimitUsd?: number
     dailySpentUsd?: number
   }
-<<<<<<< HEAD
   /** Per-run cost ceiling in USD; 0 means inherit account limits. */
   maxCostUsd?: number
   /** Per-run token ceiling; 0 means inherit account limits. */
   maxTokens?: number
   /** Per-run hard timeout in ms; 0 means default 10 minutes. */
   maxDurationMs?: number
-=======
->>>>>>> origin/main
 }
 
 export interface VerificationSummary {
@@ -294,13 +288,10 @@ export class AgentRun {
     let usage: TokenUsage = EMPTY_USAGE
     let costUsd = 0
     let finalText = ''
-<<<<<<< HEAD
     const startedAt = Date.now()
     const maxCostUsd = this.options.maxCostUsd
     const maxTokens = this.options.maxTokens
     const maxDurationMs = this.options.maxDurationMs
-=======
->>>>>>> origin/main
     const maxVerifyRounds = Math.max(1, this.options.verifyAttempts ?? 2)
     let verifyRounds = 0
     let verifiedChecks: VerifyCheck[] = []
@@ -319,15 +310,12 @@ export class AgentRun {
       for (let step = 1; step <= maxSteps; step++) {
         await this.waitIfPaused()
         if (signal.aborted) throw new AbortError()
-<<<<<<< HEAD
         // Per-run time cap.
         if (maxDurationMs && Date.now() - startedAt > maxDurationMs) {
           throw new Error(
             `Run exceeded its time limit of ${Math.round(maxDurationMs / 1000)} seconds.`,
           )
         }
-=======
->>>>>>> origin/main
         this.emit({ type: 'step_started', step })
 
         let text = ''
@@ -364,7 +352,6 @@ export class AgentRun {
         if (stepUsage) usage = addUsage(usage, stepUsage)
         this.emit({ type: 'usage', usage, costUsd, modelId: stepModel })
         this.assertBudget(costUsd)
-<<<<<<< HEAD
         // Per-run cost cap.
         if (maxCostUsd && maxCostUsd > 0 && costUsd >= maxCostUsd) {
           throw new Error(
@@ -377,8 +364,6 @@ export class AgentRun {
             `Run exceeded its token limit of ${maxTokens}.`,
           )
         }
-=======
->>>>>>> origin/main
         if (text.trim()) this.emit({ type: 'assistant_message', text, step })
 
         if (calls.length === 0) {
@@ -553,7 +538,6 @@ export class AgentRun {
     } catch (err) {
       const cancelled = signal.aborted || err instanceof AbortError
       this.completed = true
-<<<<<<< HEAD
       if (!cancelled) {
         // Only transport/provider failures are retryable as provider problems.
         // Budget, context and tool errors must not be reported as such.
@@ -564,9 +548,7 @@ export class AgentRun {
             err.code === 'timeout' ||
             err.code === 'no_provider')
       }
-=======
       if (!cancelled) this.providerFailed = true
->>>>>>> origin/main
       this.status = cancelled ? 'cancelled' : 'failed'
       const message = cancelled
         ? 'Run cancelled'

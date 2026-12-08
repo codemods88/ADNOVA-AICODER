@@ -42,11 +42,8 @@ export interface App {
   orchestrator: AgentOrchestrator
   getGateway(): ModelGateway
   reloadProviders(): Promise<void>
-<<<<<<< HEAD
   /** Decrypted in-memory connection used for model discovery, never serialized. */
   providerConfig(id: string): ProviderConfig | undefined
-=======
->>>>>>> origin/main
   providerViews(): Array<{
     id: string
     kind: string
@@ -54,11 +51,8 @@ export interface App {
     baseUrl: string
     enabled: boolean
     hasKey: boolean
-<<<<<<< HEAD
     ownerId: string | null
     scope: 'shared' | 'personal'
-=======
->>>>>>> origin/main
     models: Array<{ name: string; id: string; contextWindow: number; local: boolean }>
   }>
   saveProvider(input: {
@@ -67,15 +61,10 @@ export interface App {
     label: string
     baseUrl: string
     apiKey?: string
-<<<<<<< HEAD
     /** Null is admin-shared; a user id makes this a personal provider. */
     ownerId?: string | null
     enabled?: boolean
     models?: Array<{ name: string; contextWindow?: number; inputPerMTokens?: number; outputPerMTokens?: number; local?: boolean }>
-=======
-    enabled?: boolean
-    models?: Array<{ name: string; contextWindow?: number; inputPerMTokens?: number; outputPerMTokens?: number }>
->>>>>>> origin/main
   }): Promise<void>
   removeProvider(id: string): Promise<void>
   /** Removes a user, their workspaces and their project data (admin only). */

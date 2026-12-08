@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+﻿import { randomUUID } from 'node:crypto'
 import type {
   ChatChunk,
   ChatMessage,
@@ -743,7 +743,6 @@ export function buildProvider(config: ProviderConfig): Provider {
   }
 }
 
-<<<<<<< HEAD
 /** Loopback/private OpenAI-compatible servers do not need a dummy API key. */
 function isPrivateProviderUrl(baseUrl: string): boolean {
   try {
@@ -767,22 +766,16 @@ function isPrivateProviderUrl(baseUrl: string): boolean {
   }
 }
 
-=======
->>>>>>> origin/main
 export function defaultModelsFor(provider: ProviderConfig): ModelInfo[] {
   const entries = provider.models?.length
     ? provider.models
     : [{ name: provider.kind === 'ollama' ? 'qwen2.5-coder:7b' : 'gpt-4o-mini' }]
   return entries.map((entry) => {
-<<<<<<< HEAD
     const local =
       entry.local ??
       (provider.kind === 'ollama' ||
         provider.kind === 'mock' ||
         (provider.kind === 'openai' && !provider.apiKey && isPrivateProviderUrl(provider.baseUrl)))
-=======
-    const local = provider.kind === 'ollama' || provider.kind === 'mock'
->>>>>>> origin/main
     return {
       id: `${provider.id}:${entry.name}`,
       providerId: provider.id,
