@@ -19,8 +19,11 @@ export interface AppConfig {
   defaultModel?: string
   bootstrapAdmin?: { email: string; password: string }
   trustedOrigins: string[]
+<<<<<<< HEAD
   /** Trust `X-Forwarded-For`/`X-Real-IP`; enable only behind a reverse proxy. */
   trustProxy: boolean
+=======
+>>>>>>> origin/main
   /** GitHub REST base, overridable so tests can use a local fake. */
   githubApiBase: string
 }
@@ -58,7 +61,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
+<<<<<<< HEAD
     trustProxy: env.ADNOVA_TRUST_PROXY === '1',
+=======
+>>>>>>> origin/main
   }
 }
 

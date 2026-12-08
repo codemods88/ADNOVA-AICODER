@@ -13,7 +13,10 @@ export type AgentRole =
   | 'debugging'
   | 'security'
   | 'documentation'
+<<<<<<< HEAD
   | 'self_improvement'
+=======
+>>>>>>> origin/main
 
 export interface RoleDescriptor {
   id: AgentRole
@@ -147,6 +150,7 @@ You are the Security Review Agent. Review the change for injection, path travers
 
 You are the Documentation Agent. Document only what the code actually does. Include exact commands and environment variables.`,
   },
+<<<<<<< HEAD
   self_improvement: {
     id: 'self_improvement',
     title: 'Self-Improvement',
@@ -173,6 +177,8 @@ Safety rules:
 
 You have access to three tools: self_review (read), self_edit (write with backup), self_test (run tests).`,
   },
+=======
+>>>>>>> origin/main
 }
 
 export function roleDescriptor(role: AgentRole): RoleDescriptor {

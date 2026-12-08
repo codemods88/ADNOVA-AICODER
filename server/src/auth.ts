@@ -15,7 +15,10 @@ export interface AuthContext {
   user: User
   sessionId?: string
   tokenId?: string
+<<<<<<< HEAD
   scopes?: string[]
+=======
+>>>>>>> origin/main
 }
 
 const SESSION_COOKIE = 'adnova_session'
@@ -145,6 +148,7 @@ export class AuthService {
     )
   }
 
+<<<<<<< HEAD
   createApiToken(
     userId: string,
     name: string,
@@ -157,20 +161,32 @@ export class AuthService {
     this.db.run(
       `INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, created_at, scopes_json, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+=======
+  createApiToken(userId: string, name: string): { token: string; id: string } {
+    const token = `adnova_${randomBytes(24).toString('base64url')}`
+    const id = `tok_${randomUUID().slice(0, 12)}`
+    this.db.run(
+      `INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+>>>>>>> origin/main
       id,
       userId,
       name || 'CLI token',
       AuthService.hashToken(token),
       token.slice(0, 12),
       Date.now(),
+<<<<<<< HEAD
       scopes,
       expiresAt,
+=======
+>>>>>>> origin/main
     )
     return { token, id }
   }
 
   resolveApiToken(token: string | undefined): AuthContext | null {
     if (!token) return null
+<<<<<<< HEAD
     const row = this.db.get<{
       id: string
       user_id: string
@@ -223,6 +239,24 @@ export class AuthService {
       scopes: row.scopes_json ? JSON.parse(row.scopes_json) : ['all'],
       expires_at: row.expires_at ?? null,
     }))
+=======
+    const row = this.db.get<{ id: string; user_id: string }>(
+      'SELECT id, user_id FROM api_tokens WHERE token_hash = ? AND revoked = 0',
+      AuthService.hashToken(token),
+    )
+    if (!row) return null
+    const user = this.getUser(row.user_id)
+    if (!user || user.disabled) return null
+    this.db.run('UPDATE api_tokens SET last_used_at = ? WHERE id = ?', Date.now(), row.id)
+    return { user, tokenId: row.id }
+  }
+
+  listTokens(userId: string): Array<{ id: string; name: string; prefix: string; created_at: number; last_used_at: number | null }> {
+    return this.db.all(
+      'SELECT id, name, prefix, created_at, last_used_at FROM api_tokens WHERE user_id = ? AND revoked = 0 ORDER BY created_at DESC',
+      userId,
+    )
+>>>>>>> origin/main
   }
 
   revokeToken(userId: string, id: string): void {

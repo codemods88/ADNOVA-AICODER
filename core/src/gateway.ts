@@ -73,10 +73,15 @@ export interface GatewayOptions {
   spendLimitUsd?: number
   spentUsd?: () => number
   onUsage?: (record: UsageRecord) => void | Promise<void>
+<<<<<<< HEAD
   /** Resolves the current allowance for a user/model before every model call. */
   budgetFor?: (userId: string, modelId?: string) => BudgetSnapshot | undefined
   /** Restricts personal providers to their owner, including fallback models. */
   modelAllowedForUser?: (model: ModelInfo, userId: string) => boolean
+=======
+  /** Resolves the current allowance for a user before every model call. */
+  budgetFor?: (userId: string) => BudgetSnapshot | undefined
+>>>>>>> origin/main
   /** Percentage of a budget at which paid calls switch to a free model (default 95). */
   softLimitPercent?: number
   /** Called when a budget refuses a model call, so the deployment can record it. */
@@ -167,9 +172,13 @@ export class ModelGateway {
   }
 
   private resolveBudget(request: GatewayRequest): BudgetSnapshot | undefined {
+<<<<<<< HEAD
     const resolved = request.userId
       ? this.options.budgetFor?.(request.userId, request.model ?? this.defaultModel)
       : undefined
+=======
+    const resolved = request.userId ? this.options.budgetFor?.(request.userId) : undefined
+>>>>>>> origin/main
     const fallback = request.budget
     if (!resolved) return fallback
     if (!fallback) return resolved
@@ -270,6 +279,7 @@ export class ModelGateway {
   async *stream(
     request: GatewayRequest,
   ): AsyncGenerator<ChatChunk & { modelId?: string; costUsd?: number }> {
+<<<<<<< HEAD
     const requested = this.getModel(request.model)
     const accessible = (model: ModelInfo) =>
       !request.userId || (this.options.modelAllowedForUser?.(model, request.userId) ?? true)
@@ -289,6 +299,14 @@ export class ModelGateway {
     if (!candidates.length) {
       throw new GatewayError('No accessible model is available for this user.', 'no_provider')
     }
+=======
+    const budget = this.resolveBudget(request)
+    const softPercent = this.options.softLimitPercent ?? DEFAULT_SOFT_BUDGET_LIMIT_PERCENT
+    const candidates =
+      this.budgetShare(budget) >= softPercent
+        ? this.softLandingCandidates(this.getModel(request.model))
+        : this.chain(request.model)
+>>>>>>> origin/main
     let lastError: unknown
 
     for (const model of candidates) {

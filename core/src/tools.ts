@@ -1,5 +1,9 @@
 import { existsSync, statSync } from 'node:fs'
+<<<<<<< HEAD
 import { mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+=======
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+>>>>>>> origin/main
 import { dirname, relative } from 'node:path'
 import type {
   ArtifactDraft,
@@ -12,7 +16,11 @@ import type {
   ToolCall,
   ToolDefinition,
 } from './types'
+<<<<<<< HEAD
 import { PathViolationError, assertNoSymlinkEscape, classifyCommand, findSecrets, resolveInside } from './safety'
+=======
+import { PathViolationError, classifyCommand, findSecrets, resolveInside } from './safety'
+>>>>>>> origin/main
 import { PatchError, applyHunks, fileDiff, parseUnifiedDiff } from './patch'
 import type { CommandRunner } from './runner'
 
@@ -56,8 +64,11 @@ export interface ToolHost {
   capturePreview?: PreviewCaptureHook
   /** Asks the user a clarifying question and resolves with their answer. */
   askUser?: (request: { callId: string; question: string; options: string[] }) => Promise<string | null>
+<<<<<<< HEAD
   /** Root directory of the AD NOVA installation, for self-review and self-edit. */
   adnovaRoot?: string
+=======
+>>>>>>> origin/main
 }
 
 export interface ToolOutcome {
@@ -291,6 +302,7 @@ const TOOLS: ToolDefinition[] = [
       required: ['action', 'repo'],
     },
   },
+<<<<<<< HEAD
   {
     name: 'self_review',
     description:
@@ -331,6 +343,8 @@ const TOOLS: ToolDefinition[] = [
       required: [],
     },
   },
+=======
+>>>>>>> origin/main
 ]
 
 export function toolDefinitions(): ToolDefinition[] {
@@ -494,7 +508,10 @@ export class ToolRegistry {
 
       const path = stringArg(args, 'path')
       const absolute = path ? resolveInside(host.workspace, path) : host.workspace
+<<<<<<< HEAD
       assertNoSymlinkEscape(host.workspace, absolute)
+=======
+>>>>>>> origin/main
       if (blocks.some((prefix) => relative(host.workspace, absolute).startsWith(prefix))) {
         return { ok: false, blocked: true, output: `Path "${path}" is protected` }
       }
@@ -513,6 +530,7 @@ export class ToolRegistry {
           const info = await stat(absolute)
           if (info.isDirectory()) return { ok: false, output: `${path} is a directory` }
           if (info.size > MAX_READ_BYTES) {
+<<<<<<< HEAD
             const handle = await open(absolute, 'r')
             try {
               const buffer = Buffer.alloc(MAX_READ_BYTES)
@@ -522,6 +540,11 @@ export class ToolRegistry {
             } finally {
               await handle.close()
             }
+=======
+            const handle = await readFile(absolute)
+            const text = handle.subarray(0, MAX_READ_BYTES).toString('utf8')
+            return { ok: true, output: `${text}\n[truncated at ${MAX_READ_BYTES} bytes]` }
+>>>>>>> origin/main
           }
           let text = await readFile(absolute, 'utf8')
           const start = Number(stringArg(args, 'startLine') || 0)
@@ -607,7 +630,10 @@ export class ToolRegistry {
           try {
             for (const target of targets) {
               const targetAbs = resolveInside(host.workspace, target.path)
+<<<<<<< HEAD
               assertNoSymlinkEscape(host.workspace, targetAbs)
+=======
+>>>>>>> origin/main
               if (blocks.some((prefix) => relative(host.workspace, targetAbs).startsWith(prefix))) {
                 return { ok: false, blocked: true, output: `Path "${target.path}" is protected` }
               }
@@ -632,6 +658,7 @@ export class ToolRegistry {
           } catch (err) {
             return { ok: false, output: err instanceof PatchError ? err.message : String(err) }
           }
+<<<<<<< HEAD
           const written: typeof changes = []
           try {
             for (const change of changes) {
@@ -647,6 +674,12 @@ export class ToolRegistry {
               await writeFile(change.absolute, change.before, 'utf8').catch(() => undefined)
             }
             return { ok: false, output: `Patch failed while writing: ${err instanceof Error ? err.message : String(err)}` }
+=======
+          for (const change of changes) {
+            await withLock(this.locks, change.absolute, async () => {
+              await writeFile(change.absolute, change.after, 'utf8')
+            })
+>>>>>>> origin/main
           }
           const counts = changes.map((change) => {
             const diff = fileDiff(change.path, change.before, change.after)
@@ -690,7 +723,11 @@ export class ToolRegistry {
             }
           }
           const matches: string[] = []
+<<<<<<< HEAD
           await searchFallback(host.workspace, host.workspace, new RegExp(pattern), matches)
+=======
+          await searchFallback(host.workspace, new RegExp(pattern), matches)
+>>>>>>> origin/main
           return { ok: true, output: matches.slice(0, 200).join('\n') || '(no matches)' }
         }
         case 'git': {
@@ -788,6 +825,7 @@ export class ToolRegistry {
         }
         case 'github':
           return githubTool(host, args, call.id)
+<<<<<<< HEAD
         case 'self_review': {
           return selfReviewTool(host, args)
         }
@@ -797,6 +835,8 @@ export class ToolRegistry {
         case 'self_test': {
           return selfTestTool(host, args)
         }
+=======
+>>>>>>> origin/main
         default:
           return { ok: false, output: `Tool "${name}" is not implemented` }
       }
@@ -809,6 +849,7 @@ export class ToolRegistry {
   }
 }
 
+<<<<<<< HEAD
 /** Self-review: read AD NOVA source files for understanding and improvement. */
 async function selfReviewTool(host: ToolHost, args: Record<string, unknown>): Promise<ToolOutcome> {
   const adnovaRoot = host.adnovaRoot
@@ -946,6 +987,8 @@ async function selfTestTool(host: ToolHost, args: Record<string, unknown>): Prom
   }
 }
 
+=======
+>>>>>>> origin/main
 async function walk(
   dir: string,
   root: string,
@@ -965,13 +1008,21 @@ async function walk(
     if (out.length >= MAX_TREE_ENTRIES) return
     if (SKIP_DIRS.has(entry.name)) continue
     const full = `${dir}/${entry.name}`
+<<<<<<< HEAD
     const rel = relative(root, full).replace(/\\/g, '/')
+=======
+    const rel = relative(root, full)
+>>>>>>> origin/main
     out.push(entry.isDirectory() ? `${rel}/` : rel)
     if (entry.isDirectory()) await walk(full, root, depth, out, level + 1)
   }
 }
 
+<<<<<<< HEAD
 async function searchFallback(base: string, root: string, pattern: RegExp, out: string[]): Promise<void> {
+=======
+async function searchFallback(root: string, pattern: RegExp, out: string[]): Promise<void> {
+>>>>>>> origin/main
   if (out.length > 400) return
   let entries
   try {
@@ -984,7 +1035,11 @@ async function searchFallback(base: string, root: string, pattern: RegExp, out: 
     if (SKIP_DIRS.has(entry.name)) continue
     const full = `${root}/${entry.name}`
     if (entry.isDirectory()) {
+<<<<<<< HEAD
       await searchFallback(base, full, pattern, out)
+=======
+      await searchFallback(full, pattern, out)
+>>>>>>> origin/main
       continue
     }
     try {
@@ -993,7 +1048,11 @@ async function searchFallback(base: string, root: string, pattern: RegExp, out: 
       const text = await readFile(full, 'utf8')
       text.split('\n').forEach((line, i) => {
         if (pattern.test(line) && out.length <= 400) {
+<<<<<<< HEAD
           out.push(`${relative(base, full).replace(/\\/g, '/')}:${i + 1}: ${line.slice(0, 240)}`)
+=======
+          out.push(`${relative(process.cwd(), full)}:${i + 1}: ${line.slice(0, 240)}`)
+>>>>>>> origin/main
         }
       })
     } catch {
@@ -1179,14 +1238,25 @@ async function withLock<T>(
   const previous = locks.get(key) ?? Promise.resolve()
   let release!: () => void
   const current = new Promise<void>((resolve) => (release = resolve))
+<<<<<<< HEAD
   const tail = previous.then(() => current)
   locks.set(key, tail)
+=======
+  locks.set(
+    key,
+    previous.then(() => current),
+  )
+>>>>>>> origin/main
   await previous
   try {
     return await fn()
   } finally {
     release()
+<<<<<<< HEAD
     if (locks.get(key) === tail) locks.delete(key)
+=======
+    if (locks.get(key) === current) locks.delete(key)
+>>>>>>> origin/main
   }
 }
 
