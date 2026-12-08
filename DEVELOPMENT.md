@@ -22,7 +22,7 @@
 ├── cli/src/index.ts     # adnova CLI
 ├── desktop/             # Electron main/preload + builder config
 ├── tests/               # bun:test suites
-└── scripts/             # demo seed, CLI build
+└── scripts/             # demo seed, CLI build, self-contained test Chromium
 ```
 
 ## Commands
@@ -36,7 +36,11 @@ bun run typecheck          # tsc --noEmit across core, server, cli, tests, web
 bun test tests             # full suite
 bun test tests/gateway.test.ts -t "streams"   # single test
 bun run cli -- doctor      # CLI smoke test against a running server
+bun scripts/setup-test-chromium.ts   # browser setup for preview-picker testing
 ```
+
+See [preview-picker-testing.md](docs/preview-picker-testing.md) for the full
+headless Chromium setup and picker retest runbook.
 
 ## Conventions
 

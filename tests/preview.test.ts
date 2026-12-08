@@ -87,6 +87,91 @@ async function writeFile(client: Client, projectId: string, path: string, conten
   expect(response.status).toBe(200)
 }
 
+async function newHmrProject(client: Client, name: string): Promise<string> {
+  const projectId = await newProject(client, name)
+  await writeFile(
+    client,
+    projectId,
+    'package.json',
+    JSON.stringify({ name: 'hmr-app', scripts: { dev: 'bun hmr.js' } }, null, 2),
+  )
+  await writeFile(
+    client,
+    projectId,
+    'hmr.js',
+    `const port = Number(process.env.PORT)
+const server = Bun.serve({
+  port,
+  hostname: '127.0.0.1',
+  fetch(req, srv) {
+    if (srv.upgrade(req)) return
+    return new Response('<html><head></head><body><div id="app">hmr</div></body></html>', {
+      headers: { 'content-type': 'text/html' },
+    })
+  },
+  websocket: {
+    message(ws, message) {
+      ws.send('hmr:' + message)
+    },
+  },
+})
+console.log('listening on http://127.0.0.1:' + server.port)
+`,
+  )
+  return projectId
+}
+
+async function login(client: Client): Promise<Client> {
+  const response = await client.request('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'preview@example.com', password: 'password1234' },
+  })
+  expect(response.status).toBe(200)
+  return client
+}
+
+async function socketReply(url: string, message: string, timeoutMs = 10_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url)
+    const timer = setTimeout(() => reject(new Error('no reply from the dev server socket')), timeoutMs)
+    socket.addEventListener('open', () => socket.send(message))
+    socket.addEventListener('message', (event) => {
+      clearTimeout(timer)
+      socket.close()
+      resolve(String(event.data))
+    })
+    socket.addEventListener('error', () => {
+      clearTimeout(timer)
+      reject(new Error('websocket error before a reply arrived'))
+    })
+  })
+}
+
+async function socketOutcome(
+  url: string,
+  timeoutMs = 5_000,
+): Promise<'opened' | 'rejected' | 'closed' | 'timeout'> {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(url)
+    let settled = false
+    const finish = (outcome: 'opened' | 'rejected' | 'closed' | 'timeout') => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        socket.close()
+      } catch {
+        /* already closed */
+      }
+      resolve(outcome)
+    }
+    const timer = setTimeout(() => finish('timeout'), timeoutMs)
+    socket.addEventListener('open', () => finish('opened'))
+    socket.addEventListener('error', () => finish('rejected'))
+    socket.addEventListener('close', () => finish('closed'))
+  })
+}
+
 beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'adnova-preview-'))
   serverProc = Bun.spawn(['bun', 'server/src/index.ts'], {
@@ -159,8 +244,12 @@ describe('port detection from dev-server output', () => {
     // HTML pages carry the shim that keeps HMR sockets inside the preview.
     const shimmed = injectWebSocketShim('<html><head></head><body>x</body></html>', prefix)
     expect(shimmed).toContain('window.WebSocket=W')
+    expect(shimmed).toContain('adnova:preview-picked')
     expect(shimmed).toContain(JSON.stringify(prefix.replace(/\/$/, '')))
     expect(shimmed.indexOf('<script>')).toBeLessThan(shimmed.indexOf('</head>'))
+    const script = shimmed.match(/<script>([\s\S]*)<\/script>/)?.[1]
+    expect(script).toBeTruthy()
+    expect(() => new Function(script!)).not.toThrow()
   })
 
   test('ignores ANSI colour codes that split the URL', () => {
@@ -275,6 +364,27 @@ createServer((req, res) => {
     expect(module.status).toBe(200)
     expect(module.text).toContain('module ran')
 
+    // The sandboxed frame has an opaque origin, so its module requests have no
+    // session cookie. The capability in the URL must authorise them instead.
+    const tokenUrl = started.body.preview.url as string
+    const anonymousPage = await fetch(`${BASE}${tokenUrl}`)
+    expect(anonymousPage.status).toBe(200)
+    expect(anonymousPage.headers.get('access-control-allow-origin')).toBe('*')
+    const anonymousHtml = await anonymousPage.text()
+    expect(anonymousHtml).toContain('vite-ish preview')
+    expect(anonymousHtml).toContain('adnova:preview-picked')
+    expect(anonymousHtml).toContain(`${tokenUrl}main.js`)
+    const anonymousModule = await fetch(`${BASE}${tokenUrl}main.js`)
+    expect(anonymousModule.status).toBe(200)
+    expect(await anonymousModule.text()).toContain('module ran')
+    const preflight = await fetch(`${BASE}${tokenUrl}api/data`, {
+      method: 'OPTIONS',
+      headers: { origin: 'null' },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('*')
+    expect((await fetch(`${BASE}/api/projects/${projectId}/preview/wrong-token/`)).status).toBe(404)
+
     await client.request(`/api/projects/${projectId}/preview/stop`, { method: 'POST' })
   }, 60_000)
 
@@ -301,42 +411,93 @@ createServer((req, res) => {
     expect(elapsed).toBeLessThan(15_000)
   }, 60_000)
 
+  test('revokes and rotates a preview token on stop and restart', async () => {
+    const client = await login(await new Client().bootstrap())
+    const projectId = await newProject(client, 'Token lifecycle preview')
+    await writeFile(client, projectId, 'index.html', '<h1>token lifecycle</h1>')
+    try {
+      const started = await client.request(`/api/projects/${projectId}/preview/start`, {
+        method: 'POST',
+      })
+      expect(started.status).toBe(200)
+      expect(started.body.preview.status).toBe('running')
+      const firstUrl = started.body.preview.url as string
+      expect((await fetch(`${BASE}${firstUrl}`)).status).toBe(200)
+
+      const stopped = await client.request(`/api/projects/${projectId}/preview/stop`, {
+        method: 'POST',
+      })
+      expect(stopped.status).toBe(200)
+      expect(stopped.body.preview.status).toBe('stopped')
+      expect((await fetch(`${BASE}${firstUrl}`)).status).toBe(404)
+      expect(
+        (
+          await fetch(`${BASE}${firstUrl}`, {
+            method: 'OPTIONS',
+            headers: { origin: 'null' },
+          })
+        ).status,
+      ).toBe(404)
+
+      const restarted = await client.request(`/api/projects/${projectId}/preview/start`, {
+        method: 'POST',
+      })
+      expect(restarted.status).toBe(200)
+      expect(restarted.body.preview.status).toBe('running')
+      const secondUrl = restarted.body.preview.url as string
+      expect(secondUrl).not.toBe(firstUrl)
+      expect((await fetch(`${BASE}${firstUrl}`)).status).toBe(404)
+      expect((await fetch(`${BASE}${secondUrl}`)).status).toBe(200)
+    } finally {
+      await client.request(`/api/projects/${projectId}/preview/stop`, { method: 'POST' })
+    }
+  }, 60_000)
+
+  test('rejects a preview token from another project', async () => {
+    const client = await login(await new Client().bootstrap())
+    const projectA = await newProject(client, 'Token project A')
+    const projectB = await newProject(client, 'Token project B')
+    await writeFile(client, projectA, 'index.html', '<h1>project A</h1>')
+    await writeFile(client, projectB, 'index.html', '<h1>project B</h1>')
+    try {
+      const startedA = await client.request(`/api/projects/${projectA}/preview/start`, {
+        method: 'POST',
+      })
+      const startedB = await client.request(`/api/projects/${projectB}/preview/start`, {
+        method: 'POST',
+      })
+      expect(startedA.status).toBe(200)
+      expect(startedB.status).toBe(200)
+      const tokenA = startedA.body.preview.token as string
+      const tokenB = startedB.body.preview.token as string
+      const urlA = startedA.body.preview.url as string
+      const urlB = startedB.body.preview.url as string
+
+      expect((await fetch(`${BASE}${urlA}`)).status).toBe(200)
+      expect((await fetch(`${BASE}${urlB}`)).status).toBe(200)
+      expect((await fetch(`${BASE}/api/projects/${projectB}/preview/${tokenA}/`)).status).toBe(404)
+      expect((await fetch(`${BASE}/api/projects/${projectA}/preview/${tokenB}/`)).status).toBe(404)
+      expect(
+        (
+          await fetch(`${BASE}/api/projects/${projectB}/preview/${tokenA}/`, {
+            method: 'OPTIONS',
+            headers: { origin: 'null' },
+          })
+        ).status,
+      ).toBe(404)
+    } finally {
+      await client.request(`/api/projects/${projectA}/preview/stop`, { method: 'POST' })
+      await client.request(`/api/projects/${projectB}/preview/stop`, { method: 'POST' })
+    }
+  }, 60_000)
+
   test('forwards a WebSocket upgrade to the preview dev server', async () => {
     const client = await new Client().bootstrap()
     await client.request('/api/auth/login', {
       method: 'POST',
       body: { email: 'preview@example.com', password: 'password1234' },
     })
-    const projectId = await newProject(client, 'HMR dev server')
-    await writeFile(
-      client,
-      projectId,
-      'package.json',
-      JSON.stringify({ name: 'hmr-app', scripts: { dev: 'bun hmr.js' } }, null, 2),
-    )
-    await writeFile(
-      client,
-      projectId,
-      'hmr.js',
-      `const port = Number(process.env.PORT)
-const server = Bun.serve({
-  port,
-  hostname: '127.0.0.1',
-  fetch(req, srv) {
-    if (srv.upgrade(req)) return
-    return new Response('<html><head></head><body><div id="app">hmr</div></body></html>', {
-      headers: { 'content-type': 'text/html' },
-    })
-  },
-  websocket: {
-    message(ws, message) {
-      ws.send('hmr:' + message)
-    },
-  },
-})
-console.log('listening on http://127.0.0.1:' + server.port)
-`,
-    )
+    const projectId = await newHmrProject(client, 'HMR dev server')
 
     const started = await client.request(`/api/projects/${projectId}/preview/start`, { method: 'POST' })
     expect(started.body.preview.status).toBe('running')
@@ -370,6 +531,89 @@ console.log('listening on http://127.0.0.1:' + server.port)
     expect(reply).toBe('hmr:ping')
     socket.close()
 
+    // The opaque-origin frame may also open HMR without a session cookie.
+    const tokenSocket = new WebSocket(
+      `ws://127.0.0.1:${PORT}${started.body.preview.url}hmr`,
+    )
+    const tokenReply = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('no reply on the token socket')), 10_000)
+      tokenSocket.addEventListener('open', () => tokenSocket.send('token-ping'))
+      tokenSocket.addEventListener('message', (event) => {
+        clearTimeout(timer)
+        resolve(String(event.data))
+      })
+      tokenSocket.addEventListener('error', () => {
+        clearTimeout(timer)
+        reject(new Error('token websocket error before a reply arrived'))
+      })
+    })
+    expect(tokenReply).toBe('hmr:token-ping')
+    tokenSocket.close()
+
+    const oldTokenUrl = started.body.preview.url as string
+    const stopped = await client.request(`/api/projects/${projectId}/preview/stop`, {
+      method: 'POST',
+    })
+    expect(stopped.status).toBe(200)
+    expect(await socketOutcome(`ws://127.0.0.1:${PORT}${oldTokenUrl}hmr`)).not.toBe('opened')
+
+    const restarted = await client.request(`/api/projects/${projectId}/preview/start`, {
+      method: 'POST',
+    })
+    expect(restarted.status).toBe(200)
+    const newTokenUrl = restarted.body.preview.url as string
+    expect(newTokenUrl).not.toBe(oldTokenUrl)
+    expect(await socketOutcome(`ws://127.0.0.1:${PORT}${oldTokenUrl}hmr`)).not.toBe('opened')
+
+    const newTokenSocket = new WebSocket(`ws://127.0.0.1:${PORT}${newTokenUrl}hmr`)
+    const newTokenReply = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('no reply on the restarted token socket')), 10_000)
+      newTokenSocket.addEventListener('open', () => newTokenSocket.send('new-token-ping'))
+      newTokenSocket.addEventListener('message', (event) => {
+        clearTimeout(timer)
+        resolve(String(event.data))
+      })
+      newTokenSocket.addEventListener('error', () => {
+        clearTimeout(timer)
+        reject(new Error('restarted token websocket error before a reply arrived'))
+      })
+    })
+    expect(newTokenReply).toBe('hmr:new-token-ping')
+    newTokenSocket.close()
+
     await client.request(`/api/projects/${projectId}/preview/stop`, { method: 'POST' })
+  }, 60_000)
+
+  test('rejects a preview token from another project on the HMR socket', async () => {
+    const client = await login(await new Client().bootstrap())
+    const projectA = await newHmrProject(client, 'HMR token A')
+    const projectB = await newHmrProject(client, 'HMR token B')
+    try {
+      const startedA = await client.request(`/api/projects/${projectA}/preview/start`, {
+        method: 'POST',
+      })
+      const startedB = await client.request(`/api/projects/${projectB}/preview/start`, {
+        method: 'POST',
+      })
+      expect(startedA.body.preview.status).toBe('running')
+      expect(startedB.body.preview.status).toBe('running')
+      const tokenA = startedA.body.preview.token as string
+      const urlA = startedA.body.preview.url as string
+      const urlB = startedB.body.preview.url as string
+
+      // Both tokenized sockets work on their own project, so the rejection below
+      // is project scoping rather than a dead preview or bad token.
+      expect(await socketReply(`ws://127.0.0.1:${PORT}${urlA}hmr`, 'a-ping')).toBe('hmr:a-ping')
+      expect(await socketReply(`ws://127.0.0.1:${PORT}${urlB}hmr`, 'b-ping')).toBe('hmr:b-ping')
+
+      const outcome = await socketOutcome(
+        `ws://127.0.0.1:${PORT}/api/projects/${projectB}/preview/${tokenA}/hmr`,
+      )
+      expect(outcome).not.toBe('opened')
+      expect(outcome).not.toBe('timeout')
+    } finally {
+      await client.request(`/api/projects/${projectA}/preview/stop`, { method: 'POST' })
+      await client.request(`/api/projects/${projectB}/preview/stop`, { method: 'POST' })
+    }
   }, 60_000)
 })

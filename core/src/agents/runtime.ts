@@ -1,5 +1,6 @@
 import type {
   ArtifactDraft,
+  ChatImage,
   ChatMessage,
   ProjectDataRecord,
   ProjectDataSummary,
@@ -32,6 +33,8 @@ export interface AgentRunOptions {
   maxSteps?: number
   /** Extra context handed to the agent (project map, prior task summaries). */
   context?: string
+  /** User-selected preview captures; attached only when the model supports vision. */
+  images?: ChatImage[]
   tools?: ToolDefinition[]
   registry?: ToolRegistry
   /** Auto-deny approvals (used by non-interactive CLI runs). */
@@ -255,6 +258,7 @@ export class AgentRun {
     const seesImages = Boolean(model.supportsVision)
     const tools = this.options.tools ?? toolDefinitions()
     const maxSteps = this.options.maxSteps ?? 12
+    const initialImages = seesImages ? this.options.images : undefined
     const messages: ChatMessage[] = [
       {
         role: 'system',
@@ -265,6 +269,7 @@ export class AgentRun {
         content: this.options.context
           ? `${this.options.task}\n\n<project_context>\n${this.options.context}\n</project_context>`
           : this.options.task,
+        ...(initialImages?.length ? { images: initialImages } : {}),
       },
     ]
     let usage: TokenUsage = EMPTY_USAGE

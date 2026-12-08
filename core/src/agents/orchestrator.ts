@@ -3,6 +3,7 @@ import type { ModelGateway } from '../gateway'
 import type { CommandRunner } from '../runner'
 import type {
   ArtifactDraft,
+  ChatImage,
   ProjectDataRecord,
   ProjectDataSummary,
   SavedArtifact,
@@ -74,6 +75,7 @@ export class AgentOrchestrator {
   readonly bus: EventBus
   private runs = new Map<string, OrchestratorRun>()
   private agents = new Map<string, AgentRun>()
+  private resumeWaiters = new Map<string, Set<() => void>>()
   private options: OrchestratorOptions
 
   constructor(options: OrchestratorOptions) {
@@ -102,6 +104,23 @@ export class AgentOrchestrator {
       .map(([, agent]) => agent)
   }
 
+  private wakeRun(runId: string): void {
+    const waiters = this.resumeWaiters.get(runId)
+    if (!waiters) return
+    this.resumeWaiters.delete(runId)
+    for (const resolve of waiters) resolve()
+  }
+
+  private async waitWhilePaused(runId: string): Promise<void> {
+    while (this.runs.get(runId)?.status === 'paused') {
+      await new Promise<void>((resolve) => {
+        const waiters = this.resumeWaiters.get(runId) ?? new Set<() => void>()
+        waiters.add(resolve)
+        this.resumeWaiters.set(runId, waiters)
+      })
+    }
+  }
+
   pause(runId: string): boolean {
     const run = this.runs.get(runId)
     if (!run) return false
@@ -115,6 +134,7 @@ export class AgentOrchestrator {
     if (!run) return false
     run.status = 'running'
     for (const agent of this.agentsFor(runId)) agent.resume()
+    this.wakeRun(runId)
     return true
   }
 
@@ -128,6 +148,7 @@ export class AgentOrchestrator {
         subtask.status = 'cancelled'
       }
     }
+    this.wakeRun(runId)
     return true
   }
 
@@ -139,7 +160,13 @@ export class AgentOrchestrator {
     return this.agentsFor(runId).some((agent) => agent.resolveQuestion(callId, answer))
   }
 
-  async plan(task: string, options: { model?: string; context?: string; signal?: AbortSignal; userId?: string } = {}): Promise<{
+  async plan(task: string, options: {
+    model?: string
+    context?: string
+    images?: ChatImage[]
+    signal?: AbortSignal
+    userId?: string
+  } = {}): Promise<{
     summary: string
     subtasks: Subtask[]
   }> {
@@ -151,6 +178,9 @@ export class AgentOrchestrator {
         status: 'pending',
       }))
     try {
+      const managerSeesImages =
+        Boolean(options.images?.length) &&
+        Boolean(this.options.gateway.getModel(options.model).supportsVision)
       const result = await this.options.gateway.complete({
         model: options.model,
         messages: [
@@ -160,6 +190,7 @@ export class AgentOrchestrator {
             content: options.context
               ? `${task}\n\n<project_context>\n${options.context}\n</project_context>`
               : task,
+            ...(managerSeesImages ? { images: options.images } : {}),
           },
         ],
         maxTokens: 1200,
@@ -195,6 +226,7 @@ export class AgentOrchestrator {
     task: string
     model?: string
     context?: string
+    images?: ChatImage[]
     signal?: AbortSignal
     userId?: string
   }): OrchestratorRun {
@@ -218,7 +250,14 @@ export class AgentOrchestrator {
 
   private async execute(
     run: OrchestratorRun,
-    options: { task: string; model?: string; context?: string; signal?: AbortSignal; userId?: string },
+    options: {
+      task: string
+      model?: string
+      context?: string
+      images?: ChatImage[]
+      signal?: AbortSignal
+      userId?: string
+    },
   ): Promise<void> {
     const signal = options.signal
     const runTools = this.options.runTools?.({ projectId: run.projectId, userId: options.userId }) ?? {}
@@ -226,11 +265,11 @@ export class AgentOrchestrator {
       const plan = await this.plan(options.task, {
         model: options.model,
         context: options.context,
+        images: options.images,
         signal,
         userId: options.userId,
       })
       run.subtasks = plan.subtasks
-      run.status = 'running'
       this.bus.emit({
         type: 'task_started',
         runId: run.id,
@@ -239,6 +278,15 @@ export class AgentOrchestrator {
         title: plan.summary,
         at: Date.now(),
       })
+      // Pause or cancel can arrive while the manager is planning; do not let
+      // planning completion overwrite that control decision.
+      await this.waitWhilePaused(run.id)
+      if (run.status === 'cancelled' || signal?.aborted) {
+        run.status = 'cancelled'
+        for (const subtask of run.subtasks) subtask.status = 'cancelled'
+      } else {
+        run.status = 'running'
+      }
 
       const summaries: string[] = []
       const verifications: VerificationSummary[] = []
@@ -274,6 +322,7 @@ export class AgentOrchestrator {
           eventRunId: run.id,
           emitRunFinished: false,
           context: extra ? `${context}\n\n${extra}` : context,
+          images: options.images,
           ...runTools,
         })
       }
@@ -360,9 +409,6 @@ export class AgentOrchestrator {
         const originalRole = subtask.role
         run.usage = addUsage(run.usage, result.usage)
         run.costUsd += result.costUsd
-        if (result.summary) {
-          summaries.push(`${originalRole} (${subtask.title}): ${result.summary.slice(0, 500)}`)
-        }
 
         // A failed specialist gets one handoff to a different agent so the run
         // can recover instead of waiting for the user to retry it manually.
@@ -426,36 +472,39 @@ export class AgentOrchestrator {
         run.status === 'success'
           ? summaries.join('\n') || 'Completed'
           : 'One or more agent tasks did not complete. Inspect the activity log for details.'
-      // The manager task is announced when planning starts; close it with the run
+      const status = eventStatus(run.status)
+      const at = Date.now()
+      // The manager task is opened once the plan is ready; close it with the run
       // so it cannot remain "running" after the run has finished.
       this.bus.emit({
         type: 'task_finished',
         runId: run.id,
         taskId: 'plan',
         role: 'manager',
-        status: eventStatus(run.status),
+        status,
         summary: runSummary,
-        at: Date.now(),
+        at,
       })
       this.bus.emit({
         type: 'run_finished',
         runId: run.id,
-        status: eventStatus(run.status),
+        status,
         summary: runSummary,
         verified: run.verification.verified,
         checks: run.verification.checks,
-        at: Date.now(),
+        at,
       })
     } catch (err) {
       run.status = 'failed'
       run.finishedAt = Date.now()
       const message = err instanceof Error ? err.message : String(err)
+      const at = Date.now()
       this.bus.emit({
         type: 'error',
         runId: run.id,
         message,
         fatal: true,
-        at: Date.now(),
+        at,
       })
       this.bus.emit({
         type: 'task_finished',
@@ -464,16 +513,17 @@ export class AgentOrchestrator {
         role: 'manager',
         status: 'failed',
         summary: message,
-        at: Date.now(),
+        at,
       })
       this.bus.emit({
         type: 'run_finished',
         runId: run.id,
         status: 'failed',
-        summary: err instanceof Error ? err.message : String(err),
-        at: Date.now(),
+        summary: message,
+        at,
       })
     } finally {
+      this.wakeRun(run.id)
       for (const [key] of this.agents) {
         if (key.startsWith(`${run.id}:`)) this.agents.delete(key)
       }

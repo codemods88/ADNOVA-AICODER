@@ -11,7 +11,7 @@ import {
 } from '../api'
 import { CodeEditor } from '../components/Editor'
 import { TerminalView } from '../components/TerminalView'
-import { ChatIcon, CloseIcon, EyeIcon, FilesIcon, MenuIcon, TerminalIcon, CodeIcon } from '../components/Icons'
+import { ChatIcon, CloseIcon, DownloadIcon, EyeIcon, FilesIcon, MenuIcon, TerminalIcon, CodeIcon } from '../components/Icons'
 import { Explorer } from '../panels/Explorer'
 import {
   ChatPanel,
@@ -46,6 +46,7 @@ export function WorkspaceScreen({
   theme,
   notify,
   onBack,
+  onOpenSettings,
   onUsageChanged,
 }: {
   me: MeResponse
@@ -53,6 +54,7 @@ export function WorkspaceScreen({
   theme: 'dark' | 'light'
   notify: (message: string, kind?: 'ok' | 'err') => void
   onBack: () => void
+  onOpenSettings: () => void
   onUsageChanged: () => Promise<MeResponse>
 }) {
   const [files, setFiles] = useState<OpenFile[]>([])
@@ -71,6 +73,7 @@ export function WorkspaceScreen({
   const [models, setModels] = useState(me.models)
   const [modelId, setModelId] = useState(me.models[0]?.id ?? '')
   const [messages, setMessages] = useState<ChatMessageView[]>([])
+  const [pickedElements, setPickedElements] = useState<PreviewElement[]>([])
   const [streaming, setStreaming] = useState('')
   const [activity, setActivity] = useState<ActivityView[]>([])
   const [tasks, setTasks] = useState<TaskView[]>([])
@@ -288,9 +291,18 @@ export function WorkspaceScreen({
         body: {
           message: text,
           model: modelId || undefined,
+          pickedElements: pickedElements.map((element) => ({
+            selector: element.selector,
+            tag: element.tag,
+            text: element.text,
+            rect: element.rect,
+            styles: element.styles,
+            screenshotUrl: element.screenshotUrl,
+          })),
           artifactIds: attachments.map((item) => item.id),
         },
       })
+      setPickedElements([])
       setRunId(data.runId)
       streamCloseRef.current?.()
       streamCloseRef.current = openEventStream(data.runId, handleEvent, () => {
@@ -337,6 +349,7 @@ export function WorkspaceScreen({
   }
 
   const pickElement = (element: PreviewElement) => {
+    setPickedElements((current) => [...current, element].slice(-3))
     const styles = Object.entries(element.styles)
       .map(([key, value]) => `${key}: ${value}`)
       .join('; ')
@@ -346,6 +359,7 @@ export function WorkspaceScreen({
         id: `el-${Date.now()}-${Math.random()}`,
         role: 'user',
         at: Date.now(),
+        source: 'picker',
         text:
           `Preview element \`${element.selector}\` (${element.tag}, ` +
           `${Math.round(element.rect.width)}×${Math.round(element.rect.height)})` +
@@ -443,6 +457,12 @@ export function WorkspaceScreen({
           dirtyPaths={dirtyPaths}
           onOpenFile={openFile}
           onShowDiff={(path, text) => setDiff({ path, diff: text })}
+          onOpenSettings={onOpenSettings}
+          onArtifactSaved={(artifactId) => {
+            setArtifactFocusId(artifactId)
+            setArtifactRefreshToken((value) => value + 1)
+            setBottomTab('artifacts')
+          }}
           notify={notify}
         />
       </aside>
@@ -491,6 +511,30 @@ export function WorkspaceScreen({
           ))}
           <span className="spacer" />
           <div className="row" style={{ padding: '0 6px', gap: 2 }}>
+            <a
+              className="icon-btn"
+              href={`/api/projects/${project.id}/export`}
+              download
+              style={{ alignSelf: 'center', flex: '0 0 auto' }}
+              title={
+                dirtyPaths.length
+                  ? 'Save unsaved files before downloading; this downloads the files on disk'
+                  : 'Download the saved project source as a .tar.gz archive'
+              }
+              aria-label="Download project source"
+              onClick={(event) => {
+                if (
+                  dirtyPaths.length &&
+                  !window.confirm(
+                    'Some open files have unsaved changes. The download uses the saved files on disk. Continue?',
+                  )
+                ) {
+                  event.preventDefault()
+                }
+              }}
+            >
+              <DownloadIcon size={15} />
+            </a>
             <button
               className="icon-btn"
               onClick={() => setSidebarOpen((value) => !value)}

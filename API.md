@@ -54,7 +54,7 @@ Templates: `empty`, `static-site`, `vite-react`, `node-api` (`GET /api/templates
 | --- | --- | --- |
 | GET | `/api/projects/:id/files?path=.&depth=3` | `{ entries: [{ path, type, size? }] }` |
 | GET | `/api/projects/:id/file?path=…` | `{ content, size, mtime, binary }` (2 MB limit) |
-| PUT | `/api/projects/:id/file` | `{ path, content, expectedMtime? }`; stale mtime → 409 with current content |
+| PUT | `/api/projects/:id/file` | `{ path, content, expectedMtime?, createOnly? }`; stale mtime or an existing path with `createOnly` → 409 |
 | POST | `/api/projects/:id/directory` | `{ path }` |
 | DELETE | `/api/projects/:id/file?path=…` | Recursive; refuses the workspace root |
 | POST | `/api/projects/:id/upload` | `multipart/form-data` with `file` and `path`; 10 MB |
@@ -84,7 +84,7 @@ requires interactive approval and a configured remote.
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/api/projects/:id/messages?conversationId=` | Transcript and recent runs |
-| POST | `/api/projects/:id/chat` | `{ message, model?, conversationId?, context? }` → 202 `{ runId, conversationId }`. 403 when the plan excludes the model, 429 when the account's daily token budget is spent |
+| POST | `/api/projects/:id/chat` | `{ message, model?, conversationId?, context?, pickedElements?, artifactIds? }` → 202 `{ runId, conversationId }`. `pickedElements` is an optional array of `{ selector, tag, text, rect, styles, screenshotUrl }` from the preview picker; its bounded text is added to run context and its stored crop is attached when the model supports vision. `artifactIds` pins up to 8 project data library entries into the run context; the agent can read the rest by name. 403 when the plan excludes the model, 429 when the account's daily token budget is spent |
 | GET | `/api/runs/:id` | Run status, subtasks, usage, full event history |
 | GET | `/api/runs/:id/events` | `text/event-stream`, replays history then streams live |
 | POST | `/api/runs/:id/cancel` | Aborts the run |
@@ -128,7 +128,7 @@ The server persists every event in `agent_events`, so a reload can reconstruct t
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/api/projects/:id/artifacts` | Metadata list (title, kind, size, author) |
+| GET | `/api/projects/:id/artifacts?all=1` | Metadata list (title, kind, size, author); newest 100 by default, `all=1` for a complete export |
 | POST | `/api/projects/:id/artifacts` | `{ title, kind?: "doc"\|"table", content }` → 201 |
 | GET | `/api/artifacts/:id` | Full content |
 | DELETE | `/api/artifacts/:id` | Owner or admin |
@@ -215,11 +215,41 @@ accounts as `{ userId, email, costUsd, budgetLimitUsd, usedPercent }`, and `unpr
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| GET | `/api/projects/:id/preview` | Current state, port, logs, error |
-| POST | `/api/projects/:id/preview/start` | Starts (or restarts) the dev server |
+| GET | `/api/projects/:id/preview` | Current state, port, logs, error, `url` and `token` |
+| POST | `/api/projects/:id/preview/start` | Starts the dev server; returns the running session if already up |
 | POST | `/api/projects/:id/preview/stop` | Stops it |
 | POST | `/api/projects/:id/preview/element` | `{ path, selector }` — cropped PNG (saved like other captures) plus the element's tag, text, rect and computed styles |
-| * | `/api/projects/:id/preview/<path>` | Authenticated proxy to the loopback dev server |
+| * | `/api/projects/:id/preview/<path>` | Session/API-token authenticated proxy to the loopback dev server |
+| * | `/api/projects/:id/preview/:token/<path>` | Capability proxy used by the sandboxed live-preview frame |
+
+The authenticated proxy is for API clients and top-level browser requests. The tokenized proxy is
+for the sandboxed iframe, whose opaque origin cannot send the app's session cookie. `preview.url`
+returned by `GET /preview` and `POST /preview/start` contains the capability token, so treat that URL
+as a secret and do not paste it into logs, chat or public pages.
+
+`GET /api/projects/:id/preview` returns `{ preview: { url, token, ... } }`. The token is generated
+when a preview session is created, is scoped to that project and preview run, and is accepted only
+while the preview is running. `POST /preview/stop` revokes it, and the HTTP token route also rejects
+it once the dev server exits. A later start/restart after a stop generates a different token; the
+old HTTP URL returns `404`. On the HTTP token route, a token from project A is rejected with `404`
+on project B.
+
+Tokenized requests do not require a session cookie or CSRF header. They are loopback-proxied to the
+registered dev-server port. Responses relayed from the dev server on either preview proxy route set
+`Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`; the authenticated
+alternative still checks the session or API token first. A valid tokenized `OPTIONS` preflight
+returns `204` with `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS`,
+`Access-Control-Allow-Headers: *` and `Access-Control-Max-Age: 600`; an invalid or revoked token
+returns `404`.
+
+Append `hmr` to `preview.url` to open the tokenized HMR WebSocket. It is checked before the
+authenticated HMR fallback and needs no session cookie; without separate session or API-token
+authentication, an old or foreign token fails the upgrade. If a valid app session or API token is
+present, the upgrade can instead fall back to session/API-token authentication, which still
+requires project membership or an administrator. The token's scope, rotation and revocation apply
+to the tokenized path, not to that authenticated fallback. The proxy strips the incoming `Cookie`
+and `Authorization` headers before forwarding, and presents a tokenized request to the dev server
+as a loopback request rather than the app's origin.
 
 Only registered preview ports are proxied; arbitrary URLs are never fetched on behalf of a client.
 The agent's `preview` tool accepts `click`, `selector` and `type` to reproduce interaction bugs before

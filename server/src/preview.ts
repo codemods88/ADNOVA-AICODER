@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from 'bun'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -9,6 +10,12 @@ export interface PreviewState {
   projectId: string
   port: number
   url: string
+  /**
+   * Capability for the sandboxed preview. The frame has an opaque origin, so
+   * its subresources cannot present the app session cookie; this token in the
+   * path authorises them instead.
+   */
+  token: string
   command: string
   status: 'starting' | 'running' | 'stopped' | 'failed'
   logs: string[]
@@ -73,13 +80,15 @@ export class PreviewManager {
 
     const workspace = this.workspaces.rootFor(projectId)
     const port = await freePort()
+    const token = randomUUID().replace(/-/g, '')
     const injected = this.options.secrets?.(projectId) ?? {}
     this.redactions.set(projectId, Object.values(injected))
     const command = await detectCommand(workspace.root)
     const state: PreviewState = {
       projectId,
       port,
-      url: `/api/projects/${projectId}/preview/`,
+      url: `/api/projects/${projectId}/preview/${token}/`,
+      token,
       command: command.description,
       status: 'starting',
       logs: [],
@@ -204,6 +213,12 @@ export class PreviewManager {
     return this.start(projectId)
   }
 
+  /** True when a preview capability is current and the server is running. */
+  authorize(projectId: string, token: string): boolean {
+    const state = this.sessions.get(projectId)
+    return Boolean(state && state.status === 'running' && state.token === token)
+  }
+
   /** WebSocket target for a preview upgrade, or null when the preview is down. */
   upstreamSocketUrl(projectId: string, path: string, search = ''): string | null {
     const state = this.sessions.get(projectId)
@@ -211,7 +226,12 @@ export class PreviewManager {
     return `ws://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}${search}`
   }
 
-  async proxy(projectId: string, path: string, req: Request): Promise<Response> {
+  async proxy(
+    projectId: string,
+    path: string,
+    req: Request,
+    prefix = `/api/projects/${projectId}/preview/`,
+  ): Promise<Response> {
     const state = this.sessions.get(projectId)
     if (!state || state.status !== 'running') {
       return new Response('Preview is not running. Start the preview first.', { status: 409 })
@@ -225,9 +245,21 @@ export class PreviewManager {
     }
     const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}${search}`
     const headers = new Headers()
+    const upstreamOrigin = `http://127.0.0.1:${state.port}`
     req.headers.forEach((value, key) => {
-      if (['host', 'cookie', 'authorization', 'connection', 'accept-encoding'].includes(key.toLowerCase())) return
-      if (key.toLowerCase().startsWith('x-adnova')) return
+      const lower = key.toLowerCase()
+      if (['host', 'cookie', 'authorization', 'connection', 'accept-encoding'].includes(lower)) return
+      if (lower.startsWith('x-adnova')) return
+      // A sandboxed frame sends Origin: null and would put the preview token in
+      // Referer. Present the request to the project's dev server as a local one.
+      if (lower === 'origin' && value === 'null') {
+        headers.set('origin', upstreamOrigin)
+        return
+      }
+      if (lower === 'referer') {
+        headers.set('referer', `${upstreamOrigin}/`)
+        return
+      }
       headers.set(key, value)
     })
     try {
@@ -243,10 +275,15 @@ export class PreviewManager {
       outHeaders.delete('content-length')
       outHeaders.delete('transfer-encoding')
       outHeaders.set('cache-control', 'no-store')
+      // The preview document has an opaque origin, so module scripts and fetch
+      // calls are cross-origin even though the URL shares the app host. The
+      // path token, not the session cookie, authorises these requests.
+      outHeaders.set('access-control-allow-origin', '*')
+      outHeaders.set('cross-origin-resource-policy', 'cross-origin')
 
       // Dev servers emit root-absolute URLs (/main.js, /@vite/client, /src/App.jsx).
-      // Behind /api/projects/:id/preview/ those would resolve to the application
-      // origin instead, so text responses are rewritten to stay inside the proxy.
+      // Behind the preview prefix those would resolve to the application origin,
+      // so text responses are rewritten to stay inside the authenticated proxy.
       const contentType = (upstream.headers.get('content-type') ?? '').toLowerCase()
       const textish =
         contentType.includes('text/html') ||
@@ -257,7 +294,6 @@ export class PreviewManager {
         contentType.includes('source-map')
       if (textish && req.method !== 'HEAD') {
         const body = await upstream.text()
-        const prefix = `/api/projects/${projectId}/preview/`
         const rewritten = rewriteAbsoluteUrls(body, prefix)
         return new Response(
           contentType.includes('text/html') ? injectWebSocketShim(rewritten, prefix) : rewritten,
@@ -284,12 +320,45 @@ export class PreviewManager {
 export function injectWebSocketShim(html: string, prefix: string): string {
   const base = prefix.replace(/\/$/, '')
   const script =
-    `<script>(function(){var p=${JSON.stringify(base)},N=window.WebSocket;` +
+    `<script>(function(){var p=${JSON.stringify(prefix)},b=${JSON.stringify(base)},N=window.WebSocket;` +
     `function W(u,o){try{var x=new URL(u,location.href);` +
-    `if(x.host===location.host&&x.pathname.indexOf(p)!==0){u=x.protocol+"//"+x.host+p+x.pathname+x.search}}catch(e){}` +
+    `if(x.host===location.host&&x.pathname.indexOf(p)!==0){u=x.protocol+"//"+x.host+b+x.pathname+x.search}}catch(e){}` +
     `return o===undefined?new N(u):new N(u,o)}` +
     `W.prototype=N.prototype;W.CONNECTING=N.CONNECTING;W.OPEN=N.OPEN;W.CLOSING=N.CLOSING;W.CLOSED=N.CLOSED;` +
-    `window.WebSocket=W})();</script>`
+    `window.WebSocket=W;` +
+    // Runtime requests from an opaque-origin frame are cross-origin and carry
+    // no session cookie. Keep root-absolute fetches inside the token prefix so
+    // the project's own dev server still answers them.
+    `var F=window.fetch;if(F){window.fetch=function(i,o){try{if(typeof i==="string"&&i.charAt(0)==="/"&&i.charAt(1)!=="/"&&i.indexOf(p)!==0)i=b+i}catch(e){}return F.call(this,i,o)}}` +
+    `var X=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){try{if(typeof u==="string"&&u.charAt(0)==="/"&&u.charAt(1)!=="/"&&u.indexOf(p)!==0)arguments[1]=b+u}catch(e){}return X.apply(this,arguments)};` +
+    // Element picker: the parent cannot read this document's DOM once the
+    // iframe is sandboxed, so the frame reports the click over postMessage.
+    `var d=document,active=false,outlines=new Map();` +
+    `function sel(el){var parts=[],cur=el;while(cur&&cur.tagName&&parts.length<6){` +
+    `if(cur.id){parts.unshift("#"+(window.CSS&&CSS.escape?CSS.escape(cur.id):cur.id));break}` +
+    `var t=cur.getAttribute&&cur.getAttribute("data-testid");` +
+    `if(t){parts.unshift("[data-testid=\\""+String(t).replace(/\\"/g,"\\\\\\"")+"\\"]");break}` +
+    `var tag=cur.tagName.toLowerCase(),par=cur.parentElement;if(!par){parts.unshift(tag);break}` +
+    `var same=[];for(var i=0;i<par.children.length;i++){if(par.children[i].tagName===cur.tagName)same.push(par.children[i])}` +
+    `parts.unshift(same.length>1?tag+":nth-of-type("+(same.indexOf(cur)+1)+")":tag);cur=par}` +
+    `return parts.join(" > ")}` +
+    `function pagePath(){var x=location.pathname;if(x.indexOf(p)===0){x=x.slice(p.length);return "/"+x.replace(/^\\/+/,"")}return "/"}` +
+    `function hl(e){var t=e.target;if(!t||!t.style||outlines.has(t))return;outlines.set(t,t.style.outline);t.style.outline="2px solid #6ea8fe"}` +
+    `function unhl(e){var t=e.target;if(!t||!outlines.has(t))return;t.style.outline=outlines.get(t)||"";outlines.delete(t)}` +
+    `function stop(){if(!active)return;active=false;d.removeEventListener("mouseover",hl,true);` +
+    `d.removeEventListener("mouseout",unhl,true);d.removeEventListener("click",click,true);` +
+    `d.removeEventListener("keydown",key,true);outlines.forEach(function(o,e){e.style.outline=o});outlines.clear()}` +
+    `function start(){if(active)return;active=true;d.addEventListener("mouseover",hl,true);` +
+    `d.addEventListener("mouseout",unhl,true);d.addEventListener("click",click,true);` +
+    `d.addEventListener("keydown",key,true)}` +
+    `function click(e){if(!active)return;e.preventDefault();e.stopPropagation();` +
+    `if(e.stopImmediatePropagation)e.stopImmediatePropagation();var t=e.target;` +
+    `if(t&&t.nodeType===1){var s=sel(t),pa=pagePath();stop();` +
+    `window.parent.postMessage({type:"adnova:preview-picked",selector:s,path:pa},"*")}}` +
+    `function key(e){if(e.key!=="Escape")return;stop();window.parent.postMessage({type:"adnova:preview-pick-cancelled"},"*")}` +
+    `window.addEventListener("message",function(e){if(e.source!==window.parent)return;` +
+    `var m=e.data;if(!m||m.type!=="adnova:preview-pick")return;if(m.active===true)start();else stop()});` +
+    `})();</script>`
   return html.includes('</head>') ? html.replace('</head>', `${script}</head>`) : script + html
 }
 

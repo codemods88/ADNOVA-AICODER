@@ -52,6 +52,36 @@ export async function api<T>(
   return data as T
 }
 
+/** Uploads one file into a project directory using multipart form data. */
+export async function uploadProjectFile(
+  projectId: string,
+  targetDir: string,
+  file: File,
+): Promise<{ path: string }> {
+  if (!csrfToken) await ensureCsrf()
+  const form = new FormData()
+  form.append('path', targetDir)
+  form.append('file', file)
+  const res = await fetch(`/api/projects/${projectId}/upload`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { accept: 'application/json', 'x-adnova-csrf': csrfToken },
+    body: form,
+  })
+  const text = await res.text()
+  let data: unknown = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = { error: text.slice(0, 300) }
+  }
+  if (!res.ok) {
+    const message = (data as { error?: string })?.error ?? `Upload failed with status ${res.status}`
+    throw new ApiError(res.status, message, (data as { details?: unknown })?.details)
+  }
+  return data as { path: string }
+}
+
 export interface ProjectSecret {
   name: string
   updatedAt: number

@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, type FileEntry } from '../api'
-import { BranchIcon, FilesIcon, RefreshIcon, SearchIcon } from '../components/Icons'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { api, uploadProjectFile, type FileEntry, type Integration } from '../api'
+import { ArtifactIcon, BranchIcon, FilesIcon, RefreshIcon, SearchIcon, UploadIcon } from '../components/Icons'
+import {
+  MAX_ARTIFACT_CHARS,
+  artifactKindForPath,
+  artifactTitleForPath,
+  isArtifactTextPath,
+} from '../artifactFiles'
 
 type Tab = 'files' | 'git' | 'search'
 
@@ -18,6 +24,8 @@ export function Explorer({
   dirtyPaths,
   onOpenFile,
   onShowDiff,
+  onOpenSettings,
+  onArtifactSaved,
   notify,
 }: {
   projectId: string
@@ -26,6 +34,8 @@ export function Explorer({
   dirtyPaths: string[]
   onOpenFile: (path: string, content: string, mtime: number) => void
   onShowDiff: (path: string, diff: string) => void
+  onOpenSettings: () => void
+  onArtifactSaved: (artifactId: string) => void
   notify: (message: string, kind?: 'ok' | 'err') => void
 }) {
   const [tab, setTab] = useState<Tab>('files')
@@ -38,9 +48,12 @@ export function Explorer({
   const [git, setGit] = useState<GitStatus | null>(null)
   const [commitMessage, setCommitMessage] = useState('')
   const [committing, setCommitting] = useState(false)
-  const [creating, setCreating] = useState(false)
-  const [newPath, setNewPath] = useState('')
+  const [newPath, setNewPath] = useState<string | null>(null)
   const [creatingBusy, setCreatingBusy] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [savingArtifact, setSavingArtifact] = useState<string | null>(null)
+  const [github, setGithub] = useState<Integration | null>(null)
+  const uploadInputRef = useRef<HTMLInputElement | null>(null)
 
   const loadTree = useCallback(async () => {
     setLoading(true)
@@ -62,10 +75,20 @@ export function Explorer({
     }
   }, [projectId])
 
+  const loadGithub = useCallback(async () => {
+    try {
+      const data = await api<{ integrations: Integration[] }>('/api/integrations')
+      setGithub(data.integrations.find((integration) => integration.kind === 'github') ?? null)
+    } catch {
+      setGithub(null)
+    }
+  }, [])
+
   useEffect(() => {
     void loadTree()
     void loadGit()
-  }, [loadTree, loadGit, refreshToken])
+    void loadGithub()
+  }, [loadTree, loadGit, loadGithub, refreshToken])
 
   const visible = useMemo(() => {
     const hidden = new Set<string>()
@@ -104,6 +127,42 @@ export function Explorer({
     }
   }
 
+  const saveAsArtifact = async (path: string) => {
+    if (savingArtifact) return
+    if (dirtyPaths.includes(path)) {
+      notify(`Save ${path} before saving it as an artifact.`, 'err')
+      return
+    }
+    setSavingArtifact(path)
+    try {
+      const data = await api<{ content: string; binary: boolean }>(
+        `/api/projects/${projectId}/file?path=${encodeURIComponent(path)}`,
+      )
+      if (data.binary) throw new Error('Binary files cannot be saved as artifacts')
+      if (!data.content.trim()) throw new Error('The file is empty')
+      if (data.content.length > MAX_ARTIFACT_CHARS) {
+        throw new Error('Files larger than 200 KB cannot be saved as artifacts')
+      }
+      const result = await api<{ artifact: { id: string; title: string } }>(
+        `/api/projects/${projectId}/artifacts`,
+        {
+          method: 'POST',
+          body: {
+            title: artifactTitleForPath(path),
+            kind: artifactKindForPath(path),
+            content: data.content,
+          },
+        },
+      )
+      notify(`Saved ${result.artifact.title} to Artifacts`)
+      onArtifactSaved(result.artifact.id)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not save the artifact', 'err')
+    } finally {
+      setSavingArtifact(null)
+    }
+  }
+
   const search = async (event: React.FormEvent) => {
     event.preventDefault()
     if (!query.trim()) return
@@ -133,22 +192,59 @@ export function Explorer({
 
   const createFile = async (event: React.FormEvent) => {
     event.preventDefault()
-    const path = newPath.trim()
+    const path = newPath?.trim()
     if (!path || creatingBusy) return
     setCreatingBusy(true)
     try {
-      await api(`/api/projects/${projectId}/file`, {
+      const result = await api<{ mtime: number }>(`/api/projects/${projectId}/file`, {
         method: 'PUT',
-        body: { path, content: '' },
+        body: { path, content: '', createOnly: true },
       })
       await loadTree()
-      await open(path)
-      setNewPath('')
-      setCreating(false)
+      onOpenFile(path, '', result.mtime)
+      setNewPath(null)
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not create file', 'err')
     } finally {
       setCreatingBusy(false)
+    }
+  }
+
+  const uploadFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget
+    const files = Array.from(input.files ?? [])
+    input.value = ''
+    if (!files.length || uploading) return
+    const slash = activePath?.lastIndexOf('/') ?? -1
+    const targetDir = activePath && slash >= 0 ? activePath.slice(0, slash) : '.'
+    setUploading(true)
+    let uploaded = 0
+    const failed: string[] = []
+    try {
+      for (const file of files) {
+        try {
+          await uploadProjectFile(projectId, targetDir, file)
+          uploaded += 1
+        } catch (err) {
+          failed.push(file.name)
+          notify(
+            `${file.name}: ${err instanceof Error ? err.message : 'upload failed'}`,
+            'err',
+          )
+        }
+      }
+      if (uploaded) {
+        await loadTree()
+        notify(
+          `Uploaded ${uploaded} file${uploaded === 1 ? '' : 's'} to ` +
+            `${targetDir === '.' ? 'the project root' : targetDir}`,
+        )
+      }
+      if (failed.length) {
+        notify(`Could not upload ${failed.join(', ')}`, 'err')
+      }
+    } finally {
+      setUploading(false)
     }
   }
 
@@ -197,15 +293,36 @@ export function Explorer({
                 </button>
                 <button
                   className="btn btn-ghost btn-sm"
+                  title={
+                    uploading
+                      ? 'Uploading…'
+                      : `Upload files to ${activePath?.includes('/') ? activePath.slice(0, activePath.lastIndexOf('/')) : 'the project root'}`
+                  }
+                  aria-label="Upload files"
+                  disabled={uploading}
+                  onClick={() => uploadInputRef.current?.click()}
+                >
+                  <UploadIcon size={13} />
+                </button>
+                <input
+                  ref={uploadInputRef}
+                  type="file"
+                  multiple
+                  style={{ display: 'none' }}
+                  aria-label="Choose files to upload"
+                  onChange={(event) => void uploadFiles(event)}
+                />
+                <button
+                  className="btn btn-ghost btn-sm"
                   title="New file"
                   aria-label="New file"
-                  onClick={() => setCreating(true)}
+                  onClick={() => setNewPath('')}
                 >
                   +
                 </button>
               </div>
             </div>
-            {creating && (
+            {newPath !== null && (
               <form className="stack" style={{ padding: 10, gap: 6 }} onSubmit={createFile}>
                 <input
                   className="input"
@@ -215,24 +332,14 @@ export function Explorer({
                   aria-label="New file path"
                   autoFocus
                   onKeyDown={(event) => {
-                    if (event.key === 'Escape') {
-                      setCreating(false)
-                      setNewPath('')
-                    }
+                    if (event.key === 'Escape') setNewPath(null)
                   }}
                 />
                 <div className="row" style={{ gap: 6 }}>
                   <button className="btn btn-sm btn-primary" type="submit" disabled={!newPath.trim() || creatingBusy}>
                     {creatingBusy ? 'Creating…' : 'Create'}
                   </button>
-                  <button
-                    className="btn btn-sm"
-                    type="button"
-                    onClick={() => {
-                      setCreating(false)
-                      setNewPath('')
-                    }}
-                  >
+                  <button className="btn btn-sm" type="button" onClick={() => setNewPath(null)}>
                     Cancel
                   </button>
                 </div>
@@ -271,17 +378,30 @@ export function Explorer({
                   )
                 }
                 return (
-                  <button
-                    key={entry.path}
-                    className={`tree-item ${activePath === entry.path ? 'active' : ''}`}
-                    style={{ paddingLeft: 8 + depth * 12 }}
-                    onClick={() => void open(entry.path)}
-                    title={entry.path}
-                  >
-                    <span aria-hidden="true" style={{ opacity: 0.6 }}>·</span>
-                    <span className="truncate">{name}</span>
-                    {isDirty && <span className="dot" aria-label="unsaved changes" />}
-                  </button>
+                  <div className="tree-row" key={entry.path}>
+                    <button
+                      className={`tree-item ${activePath === entry.path ? 'active' : ''}`}
+                      style={{ paddingLeft: 8 + depth * 12 }}
+                      onClick={() => void open(entry.path)}
+                      title={entry.path}
+                    >
+                      <span aria-hidden="true" style={{ opacity: 0.6 }}>·</span>
+                      <span className="truncate">{name}</span>
+                      {isDirty && <span className="dot" aria-label="unsaved changes" />}
+                    </button>
+                    {isArtifactTextPath(entry.path) && (
+                      <button
+                        className="tree-action"
+                        title={`Save ${entry.path} as an artifact`}
+                        aria-label={`Save ${entry.path} as an artifact`}
+                        aria-busy={savingArtifact === entry.path}
+                        disabled={savingArtifact !== null}
+                        onClick={() => void saveAsArtifact(entry.path)}
+                      >
+                        <ArtifactIcon size={12} />
+                      </button>
+                    )}
+                  </div>
                 )
               })}
             </div>
@@ -297,6 +417,23 @@ export function Explorer({
               </button>
             </div>
             <div style={{ padding: 10 }} className="stack">
+              <div className="row-between">
+                <span className="dim" style={{ fontSize: 12.5 }}>GitHub account</span>
+                {github ? (
+                  <span className="badge badge-ok">@{github.account ?? 'connected'}</span>
+                ) : (
+                  <span className="badge">not connected</span>
+                )}
+              </div>
+              <div className="row-between">
+                <span className="hint" style={{ margin: 0 }}>
+                  Lets the agent use GitHub tools for this account.
+                </span>
+                <button className="btn btn-sm" onClick={onOpenSettings}>
+                  {github ? 'Manage' : 'Connect GitHub'}
+                </button>
+              </div>
+              <div style={{ borderTop: '1px solid var(--border)' }} />
               {!git?.isRepo && (
                 <div className="stack">
                   <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>

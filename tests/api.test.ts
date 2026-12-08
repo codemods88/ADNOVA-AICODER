@@ -279,6 +279,76 @@ describe('projects, files and git', () => {
     expect(disk).toBe('<h1>Updated</h1>')
   })
 
+  test('creates a new file without replacing an existing path', async () => {
+    const original = 'keep this content\n'
+    const first = await client.request(`/api/projects/${projectId}/file`, {
+      method: 'PUT',
+      body: { path: 'existing.txt', content: original },
+    })
+    expect(first.status).toBe(200)
+
+    const blocked = await client.request(`/api/projects/${projectId}/file`, {
+      method: 'PUT',
+      body: { path: 'existing.txt', content: '', createOnly: true },
+    })
+    expect(blocked.status).toBe(409)
+    expect(String(blocked.body.error)).toContain('already exists')
+    const disk = await readFile(join(dataDir, 'workspaces', projectId, 'existing.txt'), 'utf8')
+    expect(disk).toBe(original)
+
+    const created = await client.request(`/api/projects/${projectId}/file`, {
+      method: 'PUT',
+      body: { path: 'created.txt', content: 'new file\n', createOnly: true },
+    })
+    expect(created.status).toBe(200)
+    expect(await readFile(join(dataDir, 'workspaces', projectId, 'created.txt'), 'utf8')).toBe(
+      'new file\n',
+    )
+  })
+
+  test('uploads files into a project folder', async () => {
+    const form = new FormData()
+    form.append('path', 'assets')
+    form.append('file', new File(['uploaded content\n'], 'uploaded.txt', { type: 'text/plain' }))
+    const cookie = [...client.cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; ')
+    const response = await fetch(`${BASE}/api/projects/${projectId}/upload`, {
+      method: 'POST',
+      headers: { origin: BASE, cookie, 'x-adnova-csrf': client.csrf },
+      body: form,
+    })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { path: string }
+    expect(body.path).toBe('assets/uploaded.txt')
+    expect(await readFile(join(dataDir, 'workspaces', projectId, 'assets', 'uploaded.txt'), 'utf8')).toBe(
+      'uploaded content\n',
+    )
+  })
+
+  test('exports the saved project as a gzip archive', async () => {
+    const cookie = [...client.cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; ')
+    const response = await fetch(`${BASE}/api/projects/${projectId}/export`, { headers: { cookie } })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('application/gzip')
+    expect(response.headers.get('content-disposition')).toContain('.tar.gz')
+
+    const archive = join(dataDir, 'export-test.tar.gz')
+    try {
+      await writeFile(archive, Buffer.from(await response.arrayBuffer()))
+      const proc = Bun.spawn(['tar', '-tzf', archive], { stdout: 'pipe', stderr: 'pipe' })
+      const [listing, stderr, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ])
+      expect(exitCode).toBe(0)
+      expect(stderr).toBe('')
+      expect(listing).toContain('./index.html')
+      expect(listing).toContain('./assets/uploaded.txt')
+    } finally {
+      await rm(archive, { force: true })
+    }
+  })
+
   test('rejects path traversal', async () => {
     const escaped = await client.request(`/api/projects/${projectId}/file?path=../../../../etc/passwd`)
     expect(escaped.status).toBe(400)
@@ -375,7 +445,11 @@ describe('projects, files and git', () => {
     const usage = await client.request('/api/usage')
     expect(usage.status).toBe(200)
     expect(usage.body.spendLimitUsd).toBe(0)
-    expect(usage.body.summary.totalTokens).toBeGreaterThanOrEqual(0)
+    // The mock model is free but still burns tokens; zero-cost runs must appear
+    // in usage and run history rather than looking like no work happened.
+    expect(usage.body.summary.totalTokens).toBeGreaterThan(0)
+    expect(usage.body.summary.runs).toBeGreaterThan(0)
+    expect(usage.body.summary.byModel.length).toBeGreaterThan(0)
   })
 })
 

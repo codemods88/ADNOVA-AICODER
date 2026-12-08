@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, relativeTime } from '../api'
 import { EyeIcon, PlayIcon, RefreshIcon, StopIcon } from '../components/Icons'
+import {
+  isPreviewPickCancelled,
+  parsePreviewPick,
+  PreviewPickGate,
+} from '../previewPicker'
 
 export interface PreviewState {
   projectId: string
@@ -29,38 +34,6 @@ export interface PreviewElement {
   screenshotUrl: string
 }
 
-/** A short, stable CSS path for an element the user clicked in the preview. */
-function cssSelectorFor(element: Element): string {
-  const idPart = (value: string) =>
-    /^[a-zA-Z][\w-]*$/.test(value) ? `#${value}` : `[id="${value.replace(/"/g, '\\"')}"]`
-  const parts: string[] = []
-  let current: Element | null = element
-  while (current && current.tagName && parts.length < 6) {
-    const node: Element = current
-    if (node.id) {
-      parts.unshift(idPart(node.id))
-      break
-    }
-    const testId = node.getAttribute('data-testid')
-    if (testId) {
-      parts.unshift(`[data-testid="${testId}"]`)
-      break
-    }
-    const tag = node.tagName.toLowerCase()
-    const parent: HTMLElement | null = node.parentElement
-    if (!parent) {
-      parts.unshift(tag)
-      break
-    }
-    const sameTag: Element[] = Array.from(parent.children).filter(
-      (child: Element) => child.tagName === node.tagName,
-    )
-    parts.unshift(sameTag.length > 1 ? `${tag}:nth-of-type(${sameTag.indexOf(node) + 1})` : tag)
-    current = parent
-  }
-  return parts.join(' > ')
-}
-
 export function PreviewPanel({
   projectId,
   notify,
@@ -81,6 +54,7 @@ export function PreviewPanel({
   const [pickBusy, setPickBusy] = useState(false)
   const [frameReady, setFrameReady] = useState(false)
   const frameRef = useRef<HTMLIFrameElement | null>(null)
+  const pickGate = useRef(new PreviewPickGate()).current
 
   useEffect(() => {
     let cancelled = false
@@ -112,75 +86,52 @@ export function PreviewPanel({
     }
   }, [projectId, refreshSignal])
 
-  const capturePickedElement = async (target: Element) => {
-    const frame = frameRef.current
-    let path = '/'
-    try {
-      const pathname = frame?.contentWindow?.location.pathname ?? ''
-      const prefix = `/api/projects/${projectId}/preview`
-      path = pathname.startsWith(prefix) ? pathname.slice(prefix.length) || '/' : '/'
-    } catch {
-      path = '/'
+  const capturePickedElement = useCallback(
+    async (selector: string, path: string) => {
+      // The preview is untrusted project code. Only the first message from an
+      // active pick may start a capture; repeated or background messages are
+      // ignored even if they arrive before React has re-rendered.
+      if (!pickGate.take()) return
+      setPicking(false)
+      setPickBusy(true)
+      try {
+        const data = await api<{ element: PreviewElement }>(
+          `/api/projects/${projectId}/preview/element`,
+          { method: 'POST', body: { path, selector } },
+        )
+        onPickElement?.(data.element)
+        notify(`Picked ${selector}`)
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not capture that element', 'err')
+      } finally {
+        pickGate.finish()
+        setPickBusy(false)
+      }
+    },
+    [projectId, notify, onPickElement, pickGate],
+  )
+
+  // The preview is sandboxed without allow-same-origin, so its DOM is not
+  // readable here. The injected picker script reports clicks and paths back.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== frameRef.current?.contentWindow) return
+      const picked = parsePreviewPick(event.data)
+      if (picked) {
+        void capturePickedElement(picked.selector, picked.path)
+      } else if (isPreviewPickCancelled(event.data)) {
+        pickGate.deactivate()
+        setPicking(false)
+      }
     }
-    const selector = cssSelectorFor(target)
-    setPicking(false)
-    setPickBusy(true)
-    try {
-      const data = await api<{ element: PreviewElement }>(
-        `/api/projects/${projectId}/preview/element`,
-        { method: 'POST', body: { path, selector } },
-      )
-      onPickElement?.(data.element)
-      notify(`Picked ${selector}`)
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Could not capture that element', 'err')
-    } finally {
-      setPickBusy(false)
-    }
-  }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [capturePickedElement])
 
   useEffect(() => {
-    if (!picking || !frameReady) return
-    const doc = frameRef.current?.contentDocument
-    if (!doc) {
-      notify('The preview frame cannot be inspected. Reload it and try again.', 'err')
-      setPicking(false)
-      return
-    }
-    const savedOutlines = new Map<HTMLElement, string>()
-    const highlight = (event: Event) => {
-      const target = event.target as HTMLElement | null
-      if (!target?.style || savedOutlines.has(target)) return
-      savedOutlines.set(target, target.style.outline)
-      target.style.outline = '2px solid #6ea8fe'
-    }
-    const unhighlight = (event: Event) => {
-      const target = event.target as HTMLElement | null
-      if (!target || !savedOutlines.has(target)) return
-      target.style.outline = savedOutlines.get(target) ?? ''
-      savedOutlines.delete(target)
-    }
-    const onClick = (event: Event) => {
-      event.preventDefault()
-      event.stopPropagation()
-      const target = event.target as Element | null
-      if (target) void capturePickedElement(target)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPicking(false)
-    }
-    doc.addEventListener('mouseover', highlight, true)
-    doc.addEventListener('mouseout', unhighlight, true)
-    doc.addEventListener('click', onClick, true)
-    doc.addEventListener('keydown', onKey, true)
-    return () => {
-      doc.removeEventListener('mouseover', highlight, true)
-      doc.removeEventListener('mouseout', unhighlight, true)
-      doc.removeEventListener('click', onClick, true)
-      doc.removeEventListener('keydown', onKey, true)
-      for (const [element, outline] of savedOutlines) element.style.outline = outline
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const frame = frameRef.current?.contentWindow
+    if (!frame || !frameReady) return
+    frame.postMessage({ type: 'adnova:preview-pick', active: picking }, '*')
   }, [picking, frameReady, nonce])
 
   const start = async () => {
@@ -220,10 +171,10 @@ export function PreviewPanel({
     }
   }
 
-  const src = useMemo(
-    () => `/api/projects/${projectId}/preview/?_adnova=${nonce}`,
-    [projectId, nonce],
-  )
+  const src = useMemo(() => {
+    const base = preview?.url || `/api/projects/${projectId}/preview/`
+    return `${base}${base.includes('?') ? '&' : '?'}_adnova=${nonce}`
+  }, [preview?.url, projectId, nonce])
 
   return (
     <div className="preview-wrap">
@@ -245,7 +196,15 @@ export function PreviewPanel({
         {onPickElement && (
           <button
             className={`btn btn-sm ${picking ? 'btn-primary' : ''}`}
-            onClick={() => setPicking((value) => !value)}
+            onClick={() => {
+              if (picking) {
+                pickGate.deactivate()
+                setPicking(false)
+              } else {
+                pickGate.activate()
+                setPicking(true)
+              }
+            }}
             disabled={preview?.status !== 'running' || pickBusy || !frameReady}
             title="Click an element in the preview to send its selector, styles and a cropped capture to the chat"
           >
@@ -289,9 +248,17 @@ export function PreviewPanel({
             ref={frameRef}
             src={src}
             title="Live application preview"
-            onLoad={() => setFrameReady(true)}
+            onLoad={() => {
+              setFrameReady(true)
+              // Re-send after a reload; the frame may have missed the effect.
+              frameRef.current?.contentWindow?.postMessage(
+                { type: 'adnova:preview-pick', active: picking },
+                '*',
+              )
+            }}
             style={viewport === 'fill' ? undefined : { width: viewport === 'tablet' ? 768 : 390, maxWidth: '100%' }}
-            sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals"
+            referrerPolicy="no-referrer"
+            sandbox="allow-scripts allow-forms allow-popups allow-modals"
           />
         ) : (
           <div className="editor-empty">

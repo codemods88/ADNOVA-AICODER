@@ -547,7 +547,9 @@ async function main() {
           run?.model ?? row.model,
           event.runId,
         )
-        if (run && run.costUsd > 0) {
+        // Local models cost $0 but still consume tokens and must count toward
+        // usage, run history and the per-account daily token limit.
+        if (run && (run.usage.totalTokens > 0 || run.costUsd > 0)) {
           usage.record({
             userId: row.user_id,
             projectId: row.project_id,
@@ -612,20 +614,31 @@ async function main() {
       // Dev-server HMR: forward the upgrade to the preview's loopback port.
       const previewSocket = url.pathname.match(/^\/api\/projects\/([^/]+)\/preview(\/.*)?$/)
       if (previewSocket && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-        const authResult = authenticateWs(app, request)
-        if (!authResult) return new Response('Unauthorized', { status: 401 })
         const projectId = decodeURIComponent(previewSocket[1]!)
         const project = db.get<{ owner_id: string }>('SELECT owner_id FROM projects WHERE id = ?', projectId)
         if (!project) return new Response('Project not found', { status: 404 })
-        const member = db.get<{ user_id: string }>(
-          'SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?',
-          projectId,
-          authResult.userId,
-        )
-        if (project.owner_id !== authResult.userId && authResult.role !== 'admin' && !member) {
-          return new Response('Forbidden', { status: 403 })
+        const previewPath = previewSocket[2] ?? '/'
+        const segments = previewPath.replace(/^\/+/, '').split('/')
+        const token = segments[0] ?? ''
+        let upstreamPath = previewPath
+        let authorized = false
+        // A sandboxed preview may not send the session cookie on its HMR socket.
+        if (token && previews.authorize(projectId, token)) {
+          authorized = true
+          upstreamPath = `/${segments.slice(1).join('/')}`
+        } else {
+          const authResult = authenticateWs(app, request)
+          if (!authResult) return new Response('Unauthorized', { status: 401 })
+          const member = db.get<{ user_id: string }>(
+            'SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?',
+            projectId,
+            authResult.userId,
+          )
+          if (project.owner_id !== authResult.userId && authResult.role !== 'admin' && !member) {
+            return new Response('Forbidden', { status: 403 })
+          }
         }
-        const upstreamUrl = previews.upstreamSocketUrl(projectId, previewSocket[2] ?? '/', url.search)
+        const upstreamUrl = previews.upstreamSocketUrl(projectId, upstreamPath, url.search)
         if (!upstreamUrl) return new Response('Preview is not running', { status: 409 })
         const upgraded = srv.upgrade(request, { data: { projectId, upstreamUrl } })
         return upgraded ? undefined : new Response('Upgrade failed', { status: 400 })

@@ -162,6 +162,37 @@ describe('agent run loop', () => {
     expect(result.status).toBe('cancelled')
   })
 
+  test('attaches a picked preview image for a vision model', async () => {
+    const provider = new MockProvider('mock', [{ text: 'Looked at the selected element' }])
+    const gateway = new ModelGateway({
+      models: defaultModelsFor({
+        id: 'mock',
+        kind: 'mock',
+        label: 'Mock',
+        baseUrl: 'mock://local',
+        enabled: true,
+        models: [{ name: 'mock-coder', supportsVision: true }],
+      }),
+      providers: [provider],
+      spendLimitUsd: 0,
+      maxRetries: 0,
+    })
+    const images = [{ mimeType: 'image/png', base64: 'aGVsbG8=' }]
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Update the selected heading',
+      workspace: root,
+      gateway,
+      runner: new LocalCommandRunner({ cwd: root }),
+      images,
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('success')
+    const initialUserMessage = provider.calls[0]?.messages.find((message) => message.role === 'user')
+    expect(initialUserMessage?.images).toEqual(images)
+  })
+
   test('reports provider failures instead of pretending to succeed', async () => {
     const failing = new MockProvider('failing')
     failing.chat = async function* () {
@@ -195,6 +226,114 @@ describe('agent run loop', () => {
 })
 
 describe('multi-agent orchestration', () => {
+  class PlanningGateProvider extends MockProvider {
+    private started!: () => void
+    private release!: () => void
+    readonly planningStarted = new Promise<void>((resolve) => {
+      this.started = resolve
+    })
+    private readonly planningHeld = new Promise<void>((resolve) => {
+      this.release = resolve
+    })
+
+    releasePlan() {
+      this.release()
+    }
+
+    override async *chat(request: any) {
+      this.calls.push(request)
+      if (String(request.messages[0]?.content ?? '').includes('Manager Agent')) {
+        this.started()
+        await this.planningHeld
+        yield {
+          delta: JSON.stringify({
+            summary: 'Paused plan',
+            subtasks: [
+              { role: 'coding', title: 'Write', instructions: 'Write paused.txt', parallel: false },
+            ],
+          }),
+        }
+        return
+      }
+      yield { delta: 'done' }
+    }
+  }
+
+  const planningGateway = (provider: MockProvider) =>
+    new ModelGateway({
+      models: defaultModelsFor({
+        id: 'mock',
+        kind: 'mock' as const,
+        label: 'Mock',
+        baseUrl: 'mock://local',
+        enabled: true,
+        models: [{ name: 'mock-coder' }],
+      }),
+      providers: [provider],
+      spendLimitUsd: 0,
+      maxRetries: 0,
+    })
+
+  test('pause during planning waits for resume before starting subtasks', async () => {
+    const provider = new PlanningGateProvider('mock')
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+    const orchestrator = new AgentOrchestrator({
+      gateway: planningGateway(provider),
+      runner: new LocalCommandRunner({ cwd: root }),
+      bus,
+      autoApprove: true,
+    })
+    const run = orchestrator.start({
+      projectId: 'prj_pause_planning',
+      workspace: root,
+      task: 'Pause while planning',
+    })
+
+    await provider.planningStarted
+    expect(orchestrator.pause(run.id)).toBe(true)
+    provider.releasePlan()
+    await waitFor(events, 'task_started')
+    expect(run.status).toBe('paused')
+    expect(provider.calls).toHaveLength(1)
+    expect(events.some((event) => event.type === 'task_started' && event.role !== 'manager')).toBe(false)
+
+    expect(orchestrator.resume(run.id)).toBe(true)
+    const finished = await waitForRun(orchestrator, run.id)
+    expect(finished.status).toBe('success')
+    expect(finished.subtasks[0]?.status).toBe('success')
+  })
+
+  test('cancel during planning ends the run without starting subtasks', async () => {
+    const provider = new PlanningGateProvider('mock')
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+    const orchestrator = new AgentOrchestrator({
+      gateway: planningGateway(provider),
+      runner: new LocalCommandRunner({ cwd: root }),
+      bus,
+      autoApprove: true,
+    })
+    const run = orchestrator.start({
+      projectId: 'prj_cancel_planning',
+      workspace: root,
+      task: 'Cancel while planning',
+    })
+
+    await provider.planningStarted
+    expect(orchestrator.cancel(run.id)).toBe(true)
+    provider.releasePlan()
+    const finishedEvent = await waitFor(events, 'run_finished')
+    expect(finishedEvent).toMatchObject({ type: 'run_finished', status: 'cancelled' })
+    const finished = orchestrator.getRun(run.id)!
+    expect(finished.status).toBe('cancelled')
+    expect(finished.subtasks.every((task) => task.status === 'cancelled')).toBe(true)
+    expect(provider.calls).toHaveLength(1)
+    expect(events.some((event) => event.type === 'task_started' && event.role !== 'manager')).toBe(false)
+  })
+
   test('plans, runs subtasks and records usage', async () => {
     const gateway = makeGateway([
       // manager plan
@@ -244,9 +383,7 @@ describe('multi-agent orchestration', () => {
     const managerFinished = events.find(
       (event) => event.type === 'task_finished' && event.taskId === 'plan',
     )
-    expect(managerFinished && managerFinished.type === 'task_finished' ? managerFinished.status : null).toBe(
-      'success',
-    )
+    expect(managerFinished).toMatchObject({ type: 'task_finished', status: 'success' })
     expect(events.filter((event) => event.type === 'run_finished')).toHaveLength(1)
     // Sub-agent work is published under the parent run id so clients see it.
     expect(events.some((event) => event.type === 'tool_call' && event.runId === run.id)).toBe(true)

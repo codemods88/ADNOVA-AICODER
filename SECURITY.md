@@ -13,6 +13,7 @@ that remain.
 | Provider API keys | Theft from disk or logs | AES-256-GCM at rest (`SecretBox`), never returned by the API, masked in the UI, excluded from logs |
 | User accounts | Credential stuffing, session theft | Argon2id hashing, HttpOnly SameSite=Lax cookies, 14-day rotation-free sessions, login rate limiting, origin + CSRF checks |
 | Project workspaces | Cross-tenant access, path traversal | Ownership checks on every route, `resolveInside()` confinement, 404/403 on foreign projects |
+| Preview capability | Unauthorized access to a project preview or HMR socket | Per-project random capability token, running-only, revoked on stop and rotated on restart; loopback-only upstream |
 | Host | Destructive commands, escape | Command policy (block/approve), project-scoped cwd, scrubbed env, `prlimit` caps, optional Docker sandbox |
 | Code and secrets | Leakage into files or ads | Secret pattern detection blocks writes of credential-looking content; ads never receive project data |
 | Spend | Runaway paid inference | Paid models refused while `ADNOVA_SPEND_LIMIT_USD=0`; per-model pricing; per-user daily token limits |
@@ -40,6 +41,29 @@ that remain.
 - Runs can only be read or controlled by the user who started them (or an admin).
 - Admin endpoints are gated on `users.role = 'admin'`.
 - The first account on a fresh instance becomes admin; the environment can pre-seed one.
+
+**Preview capability**
+- Each running preview has a random UUID-derived token (122 random bits) in its `preview.url`. It is
+  scoped to that project and preview run; on the HTTP token route, a token from another project is
+  rejected with `404`.
+- The token is accepted only while the preview is running. Stopping the preview or the dev server
+  exiting revokes it; a later start/restart creates a new token. The old HTTP URL returns `404`.
+  Without separate session or API-token authentication, the old tokenized HMR path also fails to
+  upgrade. A valid app session or API token can still use the authenticated HMR fallback, which
+  remains membership-checked.
+- The sandboxed preview iframe has an opaque origin, so its module, asset, fetch and HMR requests
+  use the path token instead of the app session cookie. No cookie or CSRF header is required for
+  the tokenized proxy or tokenized HMR socket; the HMR upgrade falls back to session/API-token
+  authentication when the path token does not authorize it.
+- Responses relayed from the dev server on either preview proxy route set
+  `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`. A valid
+  tokenized `OPTIONS` preflight returns `204` with wildcard allowed headers. The wildcard CORS is
+  scoped to the preview proxy, which reaches only the registered loopback preview port; it does not
+  apply to the application API, which still requires normal authentication and CSRF protection. On
+  the authenticated route, the session/API token is still required before a response is relayed.
+- The proxy strips the incoming `Cookie` and `Authorization` headers before forwarding and presents
+  tokenized requests to the dev server as loopback requests. The token is a bearer capability:
+  anyone who obtains a running preview URL can use it until that preview stops or restarts.
 
 **Input handling**
 - JSON bodies require `content-type: application/json` and are capped at 2 MB (12 MB request
@@ -77,8 +101,9 @@ that remain.
 
 ## Verification performed
 
-- 58 automated tests, including traversal, CSRF, authorization isolation, secret refusal,
-  command policy, approval denial, spend-cap refusal and cross-user project access.
+- 189 automated tests, including traversal, CSRF, authorization isolation, secret refusal,
+  command policy, approval denial, spend-cap refusal, cross-user project access and preview-token
+  revocation, rotation and cross-project rejection.
 - Manual browser run of the built client against the real server: login, project open, Monaco,
   terminal, agent run, live preview.
 
@@ -94,9 +119,13 @@ that remain.
 4. **No built-in TLS.** Terminate TLS at a reverse proxy and set `ADNOVA_PUBLIC_URL` to https.
 5. **Agent output is untrusted.** A model can propose harmful edits; approvals and policy checks
    reduce but do not eliminate this. Review diffs before committing or pushing.
-6. **Preview proxying forwards WebSocket upgrades** to the project's own dev server so framework
-   HMR works inside the preview. Only authenticated project members (or administrators) can open
-   the socket, and it reaches the loopback dev port only.
+6. **Preview capability tokens are bearer credentials in URLs.** A running preview's tokenized
+   HTTP and HMR routes work without a session cookie, so anyone with that URL can reach the
+   project's preview until the preview is stopped or restarted. Keep preview URLs private and do
+   not paste them into public pages or logs. The token is project-scoped and reaches only the
+   loopback dev-server port, not the application API. The older authenticated preview route still
+   requires project membership or an administrator; tokenized responses deliberately use CORS
+   `*` because the sandboxed frame has an opaque origin.
 7. **Rate limiting is in-process** and resets on restart; a shared store is needed for
    multi-node deployments.
 8. **No third-party penetration test.** A review against the OWASP Top 10 was performed during

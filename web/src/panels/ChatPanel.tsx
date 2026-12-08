@@ -14,6 +14,8 @@ export interface ChatMessageView {
   at: number
   /** A cropped preview capture shown with the message. */
   imageUrl?: string
+  /** Picker captures are shown in chat and sent with the next prompt. */
+  source?: 'prompt' | 'picker'
 }
 
 export interface ActivityView {

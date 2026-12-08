@@ -15,16 +15,16 @@ subscription or API spend**.
 
 | Area | Status |
 | --- | --- |
-| Web IDE (projects, file tree, Monaco editor, tabs, diff, search) | Working |
+| Web IDE (projects, file tree, Monaco editor, tabs, diff, search, file upload, full project download) | Working |
 | Integrated terminal (real PTY shell inside the workspace) | Working |
-| Agent run loop with streaming output and 13 tools (files, patches, search, commands, git, preview capture, ask_user clarification, artifacts, GitHub) | Working |
+| Agent run loop with streaming output and 15 tools (files, patches, search, commands, git, preview capture, ask_user clarification, artifacts, project data library, GitHub) | Working |
 | Manager + 11 specialist agent roles (12 total) | Working |
 | Local model gateway (Ollama, OpenAI-compatible, Anthropic, deterministic test provider) | Working |
 | Token accounting, cost estimation, spending cap (0 = uncapped once a provider has a key; 0 with no key blocks paid models), plus per-user monthly USD allotments set by admins (plan default with per-user override) enforced before each model call and at run start, an optional daily burst limit that stacks with the monthly cap, the budget enforced centrally in the gateway for every paid model call (planning included) with refusals recorded, atomic per-run reservations so parallel runs cannot claim the same allowance, a mid-run stop when a run's spend crosses its limit, a soft landing that switches paid calls to a free local model at 95% (configurable with `ADNOVA_BUDGET_SOFT_LIMIT_PERCENT`) instead of killing the run, a recent-block list with a 24h count in the admin overview, a per-user budget history (before/after, actor, reason, blocked runs) shown as an admin timeline, admin-set per-model prices, with calls to enabled paid models that still lack a price refused by name, a global in-app budget badge and deduped threshold toasts, admin alerts at 80/95/100%, in-app warnings at 80% and 95% with a projected month-end figure, and a top-spenders list in the admin overview | Working |
-| Live preview: starts the project's dev server and proxies it on an isolated loopback port, forwarding HTTP and dev-server WebSocket upgrades; agent captures can click and type, report WCAG contrast, 24 px tap-target and load-timing problems, and compare against per-route screenshot baselines; the element picker sends a selector, computed styles and a cropped capture to the chat | Working — static sites and real dev servers (Vite 5 verified end to end); HMR socket forwarding tested with an echo server; browser-side audits, click/type and the picker are untested without Chromium |
-| Git: init, status, diff, log, branch, commit, revert | Working |
+| Live preview: starts the project's dev server and proxies it on an isolated loopback port, forwarding HTTP and dev-server WebSocket upgrades; agent captures can click and type, report WCAG contrast, 24 px tap-target and load-timing problems, and compare against per-route screenshot baselines; the element picker sends a selector, computed styles and a cropped capture to the chat, and the next agent prompt receives them | Working — static sites and real dev servers (Vite 5 verified end to end); HMR socket forwarding tested with an echo server; picker verified with headless Chromium; browser-side audits and click/type remain untested |
+| Git: init, status, diff, log, branch, commit, revert; the Git panel links to the GitHub account connection | Working |
 | Accounts, sessions, API tokens, roles, admin user management, audit log, rate limiting, CSRF | Working |
-| Artifacts: agent-written documents and tables with a viewer, download and delete | Working |
+| Project data library: agent-written, uploaded, explorer-saved or chat-attached documents and tables with a viewer, agent list/read access, individual or all-artifacts Markdown download, and delete | Working |
 | Automatic verification: the project's typecheck, test and build checks run after edits, with a Verified/Unverified badge on the run | Working |
 | Change review and restore: a run's cumulative diff can be kept or reverted per hunk, or the whole run undone from its checkpoint | Working — the checkpoint snapshots text files when the run starts; edits land during the run so verification checks real files, rejected hunks are restored afterwards, and Restore puts every file back to the checkpoint |
 | Project secrets: encrypted per-project values injected into agent commands, the terminal and the preview, redacted from logs and tool output | Working |
@@ -110,6 +110,7 @@ Read [SECURITY.md](SECURITY.md) before exposing an instance to the internet.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — components, data model and design decisions
 - [INSTALLATION.md](INSTALLATION.md) — local, desktop and server installation
 - [DEVELOPMENT.md](DEVELOPMENT.md) — repository layout, tests and conventions
+- [preview-picker-testing.md](docs/preview-picker-testing.md) — self-contained Chromium setup and picker retest runbook
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Docker, reverse proxy, TLS, Proxmox, backups
 - [MODEL_PROVIDERS.md](MODEL_PROVIDERS.md) — Ollama, OpenAI-compatible and Anthropic setup
 - [API.md](API.md) — HTTP endpoints and the agent event protocol

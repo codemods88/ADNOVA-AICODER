@@ -346,6 +346,7 @@ export function App() {
             theme={theme}
             notify={notify}
             onBack={() => setView('projects')}
+            onOpenSettings={() => setView('settings')}
             onUsageChanged={refreshMe}
           />
         )}
