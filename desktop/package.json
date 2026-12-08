@@ -38,7 +38,9 @@
     },
     "win": {
       "target": ["nsis"],
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "sign": false,
+      "forceCodeSigning": false
     },
     "mac": {
       "target": ["dmg"],
