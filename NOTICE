@@ -1,0 +1,20 @@
+Codebuff
+Copyright 2025 Codebuff
+
+This product includes software developed for the Codebuff project.
+
+AD NOVA AI CODER
+Copyright 2026 AD NOVA
+
+Licensed under the Apache License, Version 2.0. AD NOVA AI CODER is an independent
+product and is not affiliated with, endorsed by, or an official release of any
+other project.
+
+Third-party components used by AD NOVA AI CODER:
+  React and React DOM  - MIT
+  Monaco Editor        - MIT
+  xterm.js             - MIT
+  Vite                 - MIT
+  Electron             - MIT (desktop shell)
+  Bun runtime          - MIT (not bundled)
+See each package for the full licence text.

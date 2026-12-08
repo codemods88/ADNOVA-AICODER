@@ -1,0 +1,37 @@
+name: AD NOVA CI
+
+on:
+  push:
+    branches: [main]
+    paths: ['**', '!docs/**']
+  pull_request:
+    paths: ['**', '!docs/**']
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Test
+        run: bun test tests
+      - name: Build web client
+        run: bun run build:web
+      - name: Smoke test the server
+        run: |
+          ADNOVA_DATA_DIR="$RUNNER_TEMP/adnova-data" PORT=4310 HOST=127.0.0.1 \
+          ADNOVA_MOCK_PROVIDER=1 ADNOVA_PUBLIC_URL=http://127.0.0.1:4310 \
+          bun server/src/index.ts &
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:4310/api/health > /dev/null; then
+              echo "server healthy"; exit 0
+            fi
+            sleep 0.5
+          done
+          echo "server did not become healthy"; exit 1

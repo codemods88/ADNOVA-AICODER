@@ -1,0 +1,178 @@
+export interface ProviderPreset {
+  id: string
+  label: string
+  kind: 'ollama' | 'openai' | 'anthropic'
+  baseUrl: string
+  models: string
+  keyRequired: boolean
+  note: string
+}
+
+/**
+ * Connection shortcuts only. Every preset uses one of the wire protocols the
+ * server implements; the endpoint and model list remain fully editable.
+ */
+export const PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: 'ollama',
+    label: 'Ollama (local)',
+    kind: 'ollama',
+    baseUrl: 'http://127.0.0.1:11434',
+    models: 'qwen2.5-coder:7b',
+    keyRequired: false,
+    note: 'Run Ollama locally and pull a model. Discover models reads /api/tags.',
+  },
+  {
+    id: 'ollama-remote',
+    label: 'Ollama (remote)',
+    kind: 'ollama',
+    baseUrl: 'http://192.168.1.50:11434',
+    models: 'qwen2.5-coder:7b',
+    keyRequired: false,
+    note: 'Replace the example address with your Ollama host. No API key is normally needed.',
+  },
+  {
+    id: 'lm-studio',
+    label: 'LM Studio',
+    kind: 'openai',
+    baseUrl: 'http://127.0.0.1:1234/v1',
+    models: '',
+    keyRequired: false,
+    note: 'Start the LM Studio local server. Loopback and private-network endpoints need no key.',
+  },
+  {
+    id: 'llama-cpp',
+    label: 'llama.cpp server',
+    kind: 'openai',
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    models: '',
+    keyRequired: false,
+    note: 'For llama.cpp servers exposing the OpenAI-compatible API.',
+  },
+  {
+    id: 'vllm',
+    label: 'vLLM',
+    kind: 'openai',
+    baseUrl: 'http://127.0.0.1:8000/v1',
+    models: '',
+    keyRequired: false,
+    note: 'For vLLM, TGI and other self-hosted OpenAI-compatible servers.',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    kind: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    models: 'gpt-4o-mini',
+    keyRequired: true,
+    note: 'Uses your OpenAI API key. Discover models imports the models available to that key.',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    kind: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    models: 'openai/gpt-4o-mini',
+    keyRequired: true,
+    note: 'One API key for models from many providers. Model names include the vendor prefix.',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic',
+    kind: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    models: 'claude-sonnet-4-5',
+    keyRequired: true,
+    note: 'Native Anthropic Messages API with streaming tool calls.',
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    kind: 'openai',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    models: 'gemini-2.5-flash',
+    keyRequired: true,
+    note: "Uses Gemini's OpenAI-compatible endpoint and a Google AI API key.",
+  },
+  {
+    id: 'groq',
+    label: 'Groq',
+    kind: 'openai',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    models: 'llama-3.3-70b-versatile',
+    keyRequired: true,
+    note: 'GroqCloud through its OpenAI-compatible API.',
+  },
+  {
+    id: 'mistral',
+    label: 'Mistral AI',
+    kind: 'openai',
+    baseUrl: 'https://api.mistral.ai/v1',
+    models: 'mistral-small-latest',
+    keyRequired: true,
+    note: 'Mistral La Plateforme through its OpenAI-compatible API.',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    kind: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    models: 'deepseek-chat',
+    keyRequired: true,
+    note: 'DeepSeek chat and reasoner models through the OpenAI-compatible API.',
+  },
+  {
+    id: 'xai',
+    label: 'xAI',
+    kind: 'openai',
+    baseUrl: 'https://api.x.ai/v1',
+    models: 'grok-3-mini',
+    keyRequired: true,
+    note: 'xAI Grok models through the OpenAI-compatible API.',
+  },
+  {
+    id: 'together',
+    label: 'Together AI',
+    kind: 'openai',
+    baseUrl: 'https://api.together.xyz/v1',
+    models: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    keyRequired: true,
+    note: 'Together dedicated and serverless models.',
+  },
+  {
+    id: 'fireworks',
+    label: 'Fireworks AI',
+    kind: 'openai',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    models: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
+    keyRequired: true,
+    note: 'Fireworks serverless and on-demand models.',
+  },
+  {
+    id: 'cerebras',
+    label: 'Cerebras',
+    kind: 'openai',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    models: 'llama-3.3-70b',
+    keyRequired: true,
+    note: 'Cerebras inference through the OpenAI-compatible API.',
+  },
+  {
+    id: 'github-models',
+    label: 'GitHub Models',
+    kind: 'openai',
+    baseUrl: 'https://models.github.ai/inference',
+    models: 'openai/gpt-4o-mini',
+    keyRequired: true,
+    note: 'Uses a GitHub personal access token with Models access.',
+  },
+  {
+    id: 'custom-openai',
+    label: 'Custom OpenAI-compatible',
+    kind: 'openai',
+    baseUrl: 'http://127.0.0.1:8000/v1',
+    models: '',
+    keyRequired: false,
+    note: 'Any service with /models and /chat/completions. Set the exact base URL and model names.',
+  },
+]
