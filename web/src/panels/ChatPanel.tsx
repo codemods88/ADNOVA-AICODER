@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ModelInfo } from '../api'
-import { AlertIcon, CheckIcon, CloseIcon, PlayIcon, StopIcon } from '../components/Icons'
+import { AlertIcon, ArtifactIcon, CheckIcon, CloseIcon, PlayIcon, StopIcon, UploadIcon } from '../components/Icons'
+
+export interface ProjectDataAttachment {
+  id: string
+  title: string
+}
 
 export interface ChatMessageView {
   id: string
@@ -59,6 +64,7 @@ export function ChatPanel({
   usage,
   busy,
   onSend,
+  onAttachFiles,
   onPause,
   onResume,
   onCancel,
@@ -81,7 +87,8 @@ export function ChatPanel({
   questions: QuestionView[]
   usage: { tokens: number; costUsd: number }
   busy: boolean
-  onSend: (text: string) => Promise<void> | void
+  onSend: (text: string, attachments?: ProjectDataAttachment[]) => Promise<void> | void
+  onAttachFiles?: (files: File[]) => Promise<ProjectDataAttachment[]>
   onPause: () => void
   onResume: () => void
   onCancel: () => void
@@ -95,7 +102,10 @@ export function ChatPanel({
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState('')
   const [tab, setTab] = useState<'chat' | 'activity'>('chat')
+  const [attachments, setAttachments] = useState<ProjectDataAttachment[]>([])
+  const [attaching, setAttaching] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const attachInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     const node = scrollRef.current
@@ -104,10 +114,29 @@ export function ChatPanel({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
-    const text = draft.trim()
-    if (!text || busy) return
+    const text = draft.trim() || (attachments.length ? 'Use the attached project data.' : '')
+    if (!text || busy || attaching) return
+    const sentAttachments = attachments
     setDraft('')
-    await onSend(text)
+    setAttachments([])
+    await onSend(text, sentAttachments)
+  }
+
+  const attachFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget
+    const files = Array.from(input.files ?? [])
+    input.value = ''
+    if (!files.length || !onAttachFiles || attaching || busy) return
+    setAttaching(true)
+    try {
+      const added = await onAttachFiles(files)
+      setAttachments((current) => {
+        const seen = new Set(current.map((item) => item.id))
+        return [...current, ...added.filter((item) => !seen.has(item.id))]
+      })
+    } finally {
+      setAttaching(false)
+    }
   }
 
   const activeModel = models.find((m) => m.id === modelId)
@@ -380,6 +409,26 @@ export function ChatPanel({
       )}
 
       <form className="chat-compose" onSubmit={submit}>
+        {attachments.length > 0 && (
+          <div className="chat-attachments" aria-label="Attached project data">
+            {attachments.map((attachment) => (
+              <span key={attachment.id} className="chat-attachment">
+                <ArtifactIcon size={12} />
+                <span className="truncate">{attachment.title}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${attachment.title}`}
+                  title={`Remove ${attachment.title}`}
+                  onClick={() =>
+                    setAttachments((current) => current.filter((item) => item.id !== attachment.id))
+                  }
+                >
+                  <CloseIcon size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <textarea
           className="textarea"
           placeholder={busy ? 'Agent is working…' : 'Ask the agent to build, fix or explain something (Ctrl+Enter to send)'}
@@ -395,10 +444,39 @@ export function ChatPanel({
           style={{ minHeight: 62 }}
         />
         <div className="row-between">
-          <span className="dim" style={{ fontSize: 11 }}>
-            {draft.length}/8000
-          </span>
-          <button className="btn btn-primary btn-sm" type="submit" disabled={busy || !draft.trim()}>
+          <div className="row" style={{ gap: 6 }}>
+            {onAttachFiles && (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Attach project data (Markdown, text or CSV)"
+                  aria-label="Attach project data"
+                  disabled={attaching || busy}
+                  onClick={() => attachInputRef.current?.click()}
+                >
+                  <UploadIcon size={14} />
+                </button>
+                <input
+                  ref={attachInputRef}
+                  type="file"
+                  multiple
+                  accept=".md,.markdown,.txt,.csv,.tsv,.json,.yaml,.yml,.log"
+                  style={{ display: 'none' }}
+                  aria-label="Choose project data files"
+                  onChange={(event) => void attachFiles(event)}
+                />
+              </>
+            )}
+            <span className="dim" style={{ fontSize: 11 }}>
+              {attaching ? 'Adding data…' : `${draft.length}/8000`}
+            </span>
+          </div>
+          <button
+            className="btn btn-primary btn-sm"
+            type="submit"
+            disabled={busy || attaching || (!draft.trim() && !attachments.length)}
+          >
             {busy ? 'Working…' : 'Send'}
           </button>
         </div>

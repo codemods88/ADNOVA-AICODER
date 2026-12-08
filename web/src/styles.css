@@ -459,6 +459,14 @@ a:hover { text-decoration: underline; }
 .chat-head .row-between { width: 100%; }
 .chat-scroll { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .msg { display: flex; flex-direction: column; gap: 5px; }
+.tab-sub {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.8;
+  border-left: 1px solid var(--border);
+  padding-left: 7px;
+}
 .msg .who { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .msg .bubble { padding: 9px 11px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--border); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
 .msg.user .bubble { background: var(--accent-soft); border-color: transparent; }
@@ -485,6 +493,31 @@ a:hover { text-decoration: underline; }
 }
 .approval code { font-family: var(--font-mono); font-size: 11.5px; display: block; background: var(--code-bg); padding: 6px; border-radius: 5px; overflow: auto; }
 
+.chat-attachments { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-attachment {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 5px 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+.chat-attachment .truncate { max-width: 180px; }
+.chat-attachment button {
+  display: grid;
+  place-items: center;
+  padding: 1px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.chat-attachment button:hover { background: var(--panel); color: var(--text); }
 .review-overlay { position: fixed; inset: 0; background: rgba(4, 8, 18, 0.72); display: grid; place-items: center; padding: 20px; z-index: 60; }
 .review-dialog { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); width: min(920px, 96vw); max-height: 88vh; display: flex; flex-direction: column; padding: 14px 16px; overflow: hidden; }
 .review-files { overflow: auto; display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
@@ -633,6 +666,10 @@ a:hover { text-decoration: underline; }
 .artifact-doc p { margin: 8px 0; }
 .artifact-doc code { font-family: var(--font-mono); font-size: 12px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
 .artifact-code { background: var(--surface-2); border-radius: 6px; padding: 10px 12px; overflow: auto; }
+.artifact-list-head { padding: 6px 8px 2px; }
+.artifact-heading { display: block; font-size: 12px; }
+.artifact-list-head .hint { margin-top: 1px; }
+.artifact-toolbar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 6px; }
 .artifact-code code { background: none; padding: 0; }
 .artifact-li { margin: 2px 0; }
 .artifact-table { font-size: 12.5px; }

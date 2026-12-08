@@ -97,3 +97,9 @@ export const MenuIcon = (p: IconProps) => (
 export const DownloadIcon = (p: IconProps) => (
   <Icon {...p}><path d="M12 4v10M8 11l4 4 4-4M5 19h14" /></Icon>
 )
+export const UploadIcon = (p: IconProps) => (
+  <Icon {...p}><path d="M12 20V10M8 13l4-4 4 4M5 5h14" /></Icon>
+)
+export const ArtifactIcon = (p: IconProps) => (
+  <Icon {...p}><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v5h5M12 11v6M9 14h6" /></Icon>
+)

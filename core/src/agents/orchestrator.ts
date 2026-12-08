@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { ModelGateway } from '../gateway'
 import type { CommandRunner } from '../runner'
-import type { ArtifactDraft, SavedArtifact, TokenUsage } from '../types'
+import type {
+  ArtifactDraft,
+  ProjectDataRecord,
+  ProjectDataSummary,
+  SavedArtifact,
+  TokenUsage,
+} from '../types'
 import { EMPTY_USAGE, addUsage } from '../pricing'
 import { AgentRun, type RunResult, type VerificationSummary } from './runtime'
 import type { PreviewCaptureHook } from '../tools'
@@ -36,6 +42,8 @@ export interface OrchestratorRun {
 
 export interface RunToolContext {
   saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
+  listProjectData?: () => Promise<ProjectDataSummary[]>
+  readProjectData?: (name: string) => Promise<ProjectDataRecord>
   githubToken?: string
   githubApiBase?: string
   capturePreview?: PreviewCaptureHook

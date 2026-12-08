@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Db } from '../server/src/db'
+import { insertArtifact, projectDataContext, readProjectData } from '../server/src/artifacts'
 
 /**
  * End-to-end API test: starts the real server (real SQLite, real workspaces,
@@ -783,10 +784,45 @@ describe('artifacts and integrations', () => {
     const read = await client.request(`/api/artifacts/${id}`)
     expect(read.body.artifact.content).toContain('Do the thing')
 
+    const db = new Db(join(dataDir, 'adnova.db'))
+    try {
+      const byTitle = readProjectData(db, projectId, 'plan')
+      expect(byTitle.content).toContain('Do the thing')
+      expect(readProjectData(db, projectId, id).title).toBe('Plan')
+      const otherProject = await client.request('/api/projects', {
+        method: 'POST',
+        body: { name: 'Other library' },
+      })
+      expect(() => readProjectData(db, otherProject.body.project.id, id)).toThrow(
+        'No project data named',
+      )
+    } finally {
+      db.close()
+    }
+
     const removed = await client.request(`/api/artifacts/${id}`, { method: 'DELETE' })
     expect(removed.status).toBe(200)
     expect((await client.request(`/api/artifacts/${id}`)).status).toBe(404)
-  })
+
+    // The panel lists the newest 100; an all-artifacts export must not be capped.
+    const exportDb = new Db(join(dataDir, 'adnova.db'))
+    try {
+      for (let index = 0; index < 101; index += 1) {
+        insertArtifact(exportDb, {
+          projectId,
+          title: `Note ${index}`,
+          kind: 'doc',
+          content: `Content ${index}`,
+        })
+      }
+    } finally {
+      exportDb.close()
+    }
+    const limited = await client.request(`/api/projects/${projectId}/artifacts`)
+    expect(limited.body.artifacts).toHaveLength(100)
+    const complete = await client.request(`/api/projects/${projectId}/artifacts?all=1`)
+    expect(complete.body.artifacts).toHaveLength(101)
+  }, 20_000)
 
   test('verifies a GitHub token before storing it and never returns it', async () => {
     const client = await new Client().bootstrap()
@@ -816,6 +852,90 @@ describe('artifacts and integrations', () => {
     expect((await client.request(`/api/integrations/${id}`, { method: 'DELETE' })).status).toBe(200)
     expect((await client.request('/api/integrations')).body.integrations).toHaveLength(0)
   })
+})
+
+describe('chat project data attachments', () => {
+  test('pins an excerpt of every attached entry within the context budget', () => {
+    const entries = Array.from({ length: 8 }, (_, index) => ({
+      id: `art_${index}`,
+      title: `Data ${index}`,
+      kind: 'doc' as const,
+      bytes: 1999,
+      updatedAt: 1,
+      content: `marker-${index}\n${'x'.repeat(1990)}`,
+    }))
+    const context = projectDataContext(entries)
+    for (const entry of entries) {
+      expect(context).toContain(`marker-${entry.id.slice(-1)}`)
+    }
+    expect(context).toContain('call read_project_data with "art_0"')
+    expect(context).not.toContain('x'.repeat(601))
+    expect(context.length).toBeLessThan(7000)
+  })
+
+  test('accepts eight attachments and rejects foreign or oversized sets', async () => {
+    const client = await new Client().bootstrap()
+    const registered = await client.request('/api/auth/register', {
+      method: 'POST',
+      body: { email: `attach-${Date.now()}@example.com`, password: 'password1234' },
+    })
+    expect(registered.status).toBe(201)
+    const project = await client.request('/api/projects', {
+      method: 'POST',
+      body: { name: 'Chat data' },
+    })
+    const projectId = project.body.project.id as string
+    const other = await client.request('/api/projects', {
+      method: 'POST',
+      body: { name: 'Chat data other' },
+    })
+    const otherProjectId = other.body.project.id as string
+
+    const artifactIds: string[] = []
+    for (let index = 0; index < 8; index += 1) {
+      const created = await client.request(`/api/projects/${projectId}/artifacts`, {
+        method: 'POST',
+        body: { title: `Data ${index}`, kind: 'table', content: `month,total\nJan,${index}` },
+      })
+      expect(created.status).toBe(201)
+      artifactIds.push(created.body.artifact.id)
+    }
+
+    // A data library entry from another project cannot be pinned into this one,
+    // and the refused message is never stored.
+    const foreign = await client.request(`/api/projects/${otherProjectId}/artifacts`, {
+      method: 'POST',
+      body: { title: 'Foreign data', kind: 'doc', content: 'belongs elsewhere' },
+    })
+    expect(foreign.status).toBe(201)
+    const before = await client.request(`/api/projects/${projectId}/messages`)
+    const rejected = await client.request(`/api/projects/${projectId}/chat`, {
+      method: 'POST',
+      body: { message: 'read the other project file', artifactIds: [foreign.body.artifact.id] },
+    })
+    expect(rejected.status).toBe(404)
+    expect(String(rejected.body.error)).toContain('No project data named')
+    const after = await client.request(`/api/projects/${projectId}/messages`)
+    expect(after.body.messages).toHaveLength(before.body.messages.length)
+
+    // Nine distinct ids are refused before any lookup; eight are accepted.
+    const overLimit = await client.request(`/api/projects/${projectId}/chat`, {
+      method: 'POST',
+      body: {
+        message: 'use all the files',
+        artifactIds: Array.from({ length: 9 }, (_, index) => `art_missing_${index}`),
+      },
+    })
+    expect(overLimit.status).toBe(413)
+    expect(String(overLimit.body.error)).toContain('at most 8')
+
+    const accepted = await client.request(`/api/projects/${projectId}/chat`, {
+      method: 'POST',
+      body: { message: 'summarise the attached data', artifactIds },
+    })
+    expect(accepted.status).toBe(202)
+    expect(String(accepted.body.runId).startsWith('arun_')).toBe(true)
+  }, 20_000)
 })
 
 describe('project secrets API', () => {

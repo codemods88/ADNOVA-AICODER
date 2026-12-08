@@ -1,6 +1,8 @@
 import type {
   ArtifactDraft,
   ChatMessage,
+  ProjectDataRecord,
+  ProjectDataSummary,
   SavedArtifact,
   TokenUsage,
   ToolCall,
@@ -48,6 +50,8 @@ export interface AgentRunOptions {
   verifyAttempts?: number
   /** Artifact sink and integration credentials provided by the host. */
   saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
+  listProjectData?: () => Promise<ProjectDataSummary[]>
+  readProjectData?: (name: string) => Promise<ProjectDataRecord>
   githubToken?: string
   githubApiBase?: string
   /** Preview screenshot and console capture (server wiring). */
@@ -368,6 +372,8 @@ export class AgentRun {
             signal,
             runIdForApproval: () => this.id,
             saveArtifact: this.options.saveArtifact,
+            listProjectData: this.options.listProjectData,
+            readProjectData: this.options.readProjectData,
             githubToken: this.options.githubToken,
             githubApiBase: this.options.githubApiBase,
             capturePreview: this.options.capturePreview,

@@ -17,9 +17,9 @@ import {
 import { listTemplates } from './workspace'
 import { assertNotLastAdmin } from './admin'
 import { modelAllowed } from './usage'
-import { insertArtifact, validateArtifact } from './artifacts'
+import { insertArtifact, projectDataContext, readProjectData, validateArtifact } from './artifacts'
 import { ReviewError } from './review'
-import { buildProvider, type AgentEvent } from '@adnova/core'
+import { buildProvider, type AgentEvent, type ProjectDataRecord } from '@adnova/core'
 
 interface AuthedCtx extends RequestContext {
   user: User
@@ -569,10 +569,32 @@ export function createRoutes(app: App): Router {
     const project = loadProject(app, ctx.user, ctx.params.id)
     const limit = chatLimiter.check(`chat:${ctx.user.id}`)
     if (!limit.ok) throw new HttpError(429, 'Too many agent runs; wait a moment before retrying')
-    const body = await ctx.body<{ message?: string; model?: string; conversationId?: string; context?: string }>()
+    const body = await ctx.body<{
+      message?: string
+      model?: string
+      conversationId?: string
+      context?: string
+      artifactIds?: unknown
+    }>()
     const message = String(body.message ?? '').trim()
     if (!message) throw new HttpError(400, 'message is required')
     if (message.length > 8000) throw new HttpError(413, 'Message is limited to 8000 characters')
+
+    const artifactIds = Array.isArray(body.artifactIds)
+      ? [...new Set(body.artifactIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
+      : []
+    if (artifactIds.length > 8) {
+      throw new HttpError(413, 'Attach at most 8 project data files to one message')
+    }
+    let attachedData: ProjectDataRecord[]
+    try {
+      attachedData = artifactIds.map((id) => {
+        const entry = readProjectData(app.db, project.id, id)
+        return { ...entry, content: app.secrets.redact(project.id, entry.content) }
+      })
+    } catch (err) {
+      throw new HttpError(404, err instanceof Error ? err.message : 'Attached project data was not found')
+    }
 
     const active = app.orchestrator
       .listRuns()
@@ -616,7 +638,11 @@ export function createRoutes(app: App): Router {
     )
     app.db.run('UPDATE conversations SET updated_at = ? WHERE id = ?', now, conversationId)
 
-    const context = await buildProjectContext(app, project.id, body.context)
+    const context = await buildProjectContext(
+      app,
+      project.id,
+      [body.context, projectDataContext(attachedData)].filter(Boolean).join('\n\n'),
+    )
     const workspaceRoot = app.workspaces.rootFor(project.id).root
     const runId = `arun_${randomUUID().slice(0, 12)}`
     // Atomic check-and-reserve: parallel runs cannot claim the same allowance.
@@ -988,6 +1014,8 @@ export function createRoutes(app: App): Router {
   // ---------- artifacts ----------
   router.get('/api/projects/:id/artifacts', auth(async (ctx) => {
     const project = loadProject(app, ctx.user, ctx.params.id)
+    // The panel lists the newest 100; an export needs the complete set.
+    const all = ctx.url.searchParams.get('all') === '1'
     const artifacts = app.db.all<{
       id: string
       title: string
@@ -999,7 +1027,7 @@ export function createRoutes(app: App): Router {
     }>(
       `SELECT a.id, a.title, a.kind, a.created_at, a.updated_at, length(a.content) AS bytes,
               (SELECT name FROM users u WHERE u.id = a.user_id) AS author
-         FROM artifacts a WHERE a.project_id = ? ORDER BY a.created_at DESC LIMIT 100`,
+         FROM artifacts a WHERE a.project_id = ? ORDER BY a.created_at DESC${all ? '' : ' LIMIT 100'}`,
       project.id,
     )
     return json({ artifacts })
@@ -1589,8 +1617,8 @@ async function buildProjectContext(app: App, projectId: string, extra?: string):
       if (text) parts.push(`${candidate}:\n${text.slice(0, 3000)}`)
     }
   }
-  if (extra) parts.push(`User supplied context:\n${extra.slice(0, 3000)}`)
-  return parts.join('\n\n').slice(0, 8000)
+  if (extra) parts.push(`User supplied context:\n${extra.slice(0, 7000)}`)
+  return parts.join('\n\n').slice(0, 12000)
 }
 
 function hashUser(value: string): string {

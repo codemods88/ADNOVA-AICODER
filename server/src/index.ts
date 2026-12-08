@@ -15,7 +15,12 @@ import {
   type ProviderConfig,
 } from '@adnova/core'
 import { Db } from './db'
-import { insertArtifact, validateArtifact } from './artifacts'
+import {
+  insertArtifact,
+  listProjectData,
+  readProjectData,
+  validateArtifact,
+} from './artifacts'
 import { AuthService, parseCookies, SESSION_COOKIE } from './auth'
 import { scrubEnv } from '@adnova/core'
 import { WorkspaceManager } from './workspace'
@@ -428,6 +433,11 @@ async function main() {
           content: secrets.redact(projectId, valid.content),
         })
         return { id: artifact.id, title: artifact.title }
+      },
+      listProjectData: async () => listProjectData(db, projectId),
+      readProjectData: async (name) => {
+        const entry = readProjectData(db, projectId, name)
+        return { ...entry, content: secrets.redact(projectId, entry.content) }
       },
       githubToken: userId ? integrations.githubToken(userId) : undefined,
       githubApiBase: config.githubApiBase,

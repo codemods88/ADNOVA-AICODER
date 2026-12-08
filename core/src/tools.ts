@@ -6,6 +6,8 @@ import type {
   ChatImage,
   PreviewInteraction,
   PreviewSnapshot,
+  ProjectDataRecord,
+  ProjectDataSummary,
   SavedArtifact,
   ToolCall,
   ToolDefinition,
@@ -43,6 +45,10 @@ export interface ToolHost {
   runIdForApproval?: () => string
   /** Persists an artifact produced by the agent (server-side only). */
   saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
+  /** Lists the project's saved data library entries (server-side only). */
+  listProjectData?: () => Promise<ProjectDataSummary[]>
+  /** Reads one project data library entry by id or title (server-side only). */
+  readProjectData?: (name: string) => Promise<ProjectDataRecord>
   /** GitHub token connected by the run's user, when there is one. */
   githubToken?: string
   githubApiBase?: string
@@ -241,6 +247,30 @@ const TOOLS: ToolDefinition[] = [
         content: { type: 'string', description: 'Markdown or CSV contents (max 200 KB)' },
       },
       required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'list_project_data',
+    description:
+      "List the project's data library: named documents and tables the user uploaded or the agent saved. Use read_project_data with a listed name to inspect one.",
+    parameters: {
+      type: 'object',
+      properties: {},
+      required: [],
+    },
+  },
+  {
+    name: 'read_project_data',
+    description:
+      'Read a named document or table from the project data library. Content is returned in pages; use the next offset from the output for more.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Data library name or artifact id' },
+        offset: { type: 'string', description: 'Character offset to start at (default 0)' },
+        limit: { type: 'string', description: 'Characters to return (default 8000, max 12000)' },
+      },
+      required: ['name'],
     },
   },
   {
@@ -649,6 +679,51 @@ export class ToolRegistry {
             content,
           })
           return { ok: true, output: `Saved artifact "${saved.title}" (${saved.id})` }
+        }
+        case 'list_project_data': {
+          if (!host.listProjectData) {
+            return {
+              ok: false,
+              blocked: true,
+              output: 'Project data is available only through the AD NOVA server.',
+            }
+          }
+          const entries = await host.listProjectData()
+          if (!entries.length) return { ok: true, output: 'The project data library is empty.' }
+          return {
+            ok: true,
+            output: entries
+              .map(
+                (entry) =>
+                  `${entry.title} (${entry.kind}, ${entry.bytes.toLocaleString()} chars, id ${entry.id})`,
+              )
+              .join('\n'),
+          }
+        }
+        case 'read_project_data': {
+          if (!host.readProjectData) {
+            return {
+              ok: false,
+              blocked: true,
+              output: 'Project data is available only through the AD NOVA server.',
+            }
+          }
+          const name = stringArg(args, 'name').trim()
+          if (!name) return { ok: false, output: 'name is required' }
+          const data = await host.readProjectData(name)
+          const offset = Math.max(0, Number.parseInt(stringArg(args, 'offset'), 10) || 0)
+          const requested = Number.parseInt(stringArg(args, 'limit'), 10) || 8000
+          const limit = Math.min(12_000, Math.max(1, requested))
+          const end = offset + limit
+          const content = data.content.slice(offset, end)
+          const next = end < data.content.length ? `\n\n[Next offset: ${end} of ${data.content.length} characters]` : ''
+          return {
+            ok: true,
+            output:
+              `Project data "${data.title}" (${data.kind}, ${data.content.length.toLocaleString()} chars)\n\n` +
+              content +
+              next,
+          }
         }
         case 'github':
           return githubTool(host, args, call.id)

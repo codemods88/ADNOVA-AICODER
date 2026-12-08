@@ -18,14 +18,17 @@ import {
   type ActivityView,
   type ApprovalView,
   type ChatMessageView,
+  type ProjectDataAttachment,
   type QuestionView,
   type RunVerification,
   type TaskView,
 } from '../panels/ChatPanel'
+import { uploadArtifactFile } from '../artifactFiles'
 import { PreviewPanel, type PreviewElement } from '../panels/PreviewPanel'
 import { ChangeReview } from '../panels/ChangeReview'
 import { ArtifactsPanel } from '../panels/ArtifactsPanel'
 import { SecretsPanel } from '../panels/SecretsPanel'
+import { lastSentPrompt } from '../retryPrompt'
 
 interface OpenFile {
   path: string
@@ -56,6 +59,9 @@ export function WorkspaceScreen({
   const [activePath, setActivePath] = useState<string | null>(null)
   const [centerTab, setCenterTab] = useState<CenterTab>('editor')
   const [bottomTab, setBottomTab] = useState<BottomTab>('terminal')
+  const [artifactFocusId, setArtifactFocusId] = useState<string | null>(null)
+  const [artifactRefreshToken, setArtifactRefreshToken] = useState(0)
+  const clearArtifactFocus = useCallback(() => setArtifactFocusId(null), [])
   const [refreshToken, setRefreshToken] = useState(0)
   const [previewSignal, setPreviewSignal] = useState(0)
   const [diff, setDiff] = useState<{ path: string; diff: string } | null>(null)
@@ -78,9 +84,12 @@ export function WorkspaceScreen({
   const [verification, setVerification] = useState<RunVerification | null>(null)
   const [usage, setUsage] = useState({ tokens: 0, costUsd: 0 })
   const streamCloseRef = useRef<(() => void) | null>(null)
+  /** Attachments sent with the last prompt, so Retry pins the same data. */
+  const lastAttachmentsRef = useRef<ProjectDataAttachment[]>([])
 
   const activeFile = files.find((file) => file.path === activePath) ?? null
   const dirtyPaths = files.filter((file) => file.content !== file.savedContent).map((file) => file.path)
+  const retryPrompt = useMemo(() => lastSentPrompt(messages), [messages])
 
   useEffect(() => {
     setModels(me.models)
@@ -236,11 +245,36 @@ export function WorkspaceScreen({
     [addActivity, onUsageChanged],
   )
 
-  const send = async (text: string, recordUser = true) => {
+  const attachData = async (files: File[]): Promise<ProjectDataAttachment[]> => {
+    const attached: ProjectDataAttachment[] = []
+    for (const file of files) {
+      try {
+        const artifact = await uploadArtifactFile(project.id, file)
+        attached.push({ id: artifact.id, title: artifact.title })
+      } catch (err) {
+        notify(`${file.name}: ${err instanceof Error ? err.message : 'could not add data'}`, 'err')
+      }
+    }
+    if (attached.length) {
+      setArtifactRefreshToken((value) => value + 1)
+      notify(`Added ${attached.length} file${attached.length === 1 ? '' : 's'} to the project data library`)
+    }
+    return attached
+  }
+
+  const send = async (
+    text: string,
+    recordUser = true,
+    attachments: ProjectDataAttachment[] = [],
+  ) => {
+    lastAttachmentsRef.current = attachments
+    const attachmentNote = attachments.length
+      ? `\n\nAttached project data: ${attachments.map((item) => item.title).join(', ')}`
+      : ''
     if (recordUser) {
       setMessages((current) => [
         ...current,
-        { id: `u-${Date.now()}`, role: 'user', text, at: Date.now() },
+        { id: `u-${Date.now()}`, role: 'user', text: `${text}${attachmentNote}`, at: Date.now() },
       ])
     }
     setActivity([])
@@ -251,7 +285,11 @@ export function WorkspaceScreen({
     try {
       const data = await api<{ runId: string }>(`/api/projects/${project.id}/chat`, {
         method: 'POST',
-        body: { message: text, model: modelId || undefined },
+        body: {
+          message: text,
+          model: modelId || undefined,
+          artifactIds: attachments.map((item) => item.id),
+        },
       })
       setRunId(data.runId)
       streamCloseRef.current?.()
@@ -523,8 +561,14 @@ export function WorkspaceScreen({
             <button className={bottomTab === 'problems' ? 'active' : ''} onClick={() => setBottomTab('problems')} role="tab" aria-selected={bottomTab === 'problems'}>
               Problems {problems.length ? <span className="badge badge-err">{problems.length}</span> : null}
             </button>
-            <button className={bottomTab === 'artifacts' ? 'active' : ''} onClick={() => setBottomTab('artifacts')} role="tab" aria-selected={bottomTab === 'artifacts'}>
-              Artifacts
+            <button
+              className={bottomTab === 'artifacts' ? 'active' : ''}
+              onClick={() => setBottomTab('artifacts')}
+              role="tab"
+              aria-selected={bottomTab === 'artifacts'}
+              title="Project data library: files you and the agent share"
+            >
+              Artifacts <span className="tab-sub">Project data</span>
             </button>
             <button className={bottomTab === 'secrets' ? 'active' : ''} onClick={() => setBottomTab('secrets')} role="tab" aria-selected={bottomTab === 'secrets'}>
               Secrets
@@ -543,7 +587,15 @@ export function WorkspaceScreen({
             <div style={{ display: bottomTab === 'terminal' ? 'block' : 'none', height: '100%' }}>
               <TerminalView projectId={project.id} theme={theme} />
             </div>
-            {bottomTab === 'artifacts' && <ArtifactsPanel projectId={project.id} notify={notify} />}
+            {bottomTab === 'artifacts' && (
+              <ArtifactsPanel
+                projectId={project.id}
+                notify={notify}
+                refreshToken={artifactRefreshToken}
+                focusId={artifactFocusId}
+                onFocusHandled={clearArtifactFocus}
+              />
+            )}
             {bottomTab === 'secrets' && <SecretsPanel projectId={project.id} notify={notify} />}
             {bottomTab === 'output' && (
               <div className="log-view">
@@ -580,7 +632,8 @@ export function WorkspaceScreen({
           questions={questions}
           usage={usage}
           busy={status === 'planning' || status === 'running'}
-          onSend={send}
+          onSend={(text, attachments) => send(text, true, attachments)}
+          onAttachFiles={attachData}
           onPause={() => void control('pause')}
           onResume={() => void control('resume')}
           onCancel={() => void control('cancel')}
@@ -589,12 +642,7 @@ export function WorkspaceScreen({
           onReview={runId ? () => setReviewOpen(true) : undefined}
           onRestore={runId ? () => void restoreRun() : undefined}
           onRetry={
-            messages.some((message) => message.role === 'user')
-              ? () => {
-                  const lastUser = [...messages].reverse().find((message) => message.role === 'user')
-                  if (lastUser) void send(lastUser.text, false)
-                }
-              : undefined
+            retryPrompt ? () => void send(retryPrompt, false, lastAttachmentsRef.current) : undefined
           }
         />
         <div style={{ padding: '8px 12px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--muted)' }}>

@@ -55,6 +55,50 @@ describe('artifacts and integrations', () => {
     expect(result.blocked).toBe(true)
   })
 
+  test('lists named project data with its kind and size', async () => {
+    const result = await registry.execute(
+      call('list_project_data', {}),
+      host({
+        listProjectData: async () => [
+          { id: 'art_1', title: 'metrics.csv', kind: 'table', bytes: 42, updatedAt: 1 },
+          { id: 'art_2', title: 'notes.md', kind: 'doc', bytes: 120, updatedAt: 2 },
+        ],
+      }),
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('metrics.csv (table, 42 chars, id art_1)')
+    expect(result.output).toContain('notes.md (doc, 120 chars, id art_2)')
+  })
+
+  test('reads project data in pages', async () => {
+    const result = await registry.execute(
+      call('read_project_data', { name: 'notes.md', offset: '2', limit: '5' }),
+      host({
+        readProjectData: async () => ({
+          id: 'art_2',
+          title: 'notes.md',
+          kind: 'doc',
+          bytes: 16,
+          updatedAt: 2,
+          content: '0123456789abcdef',
+        }),
+      }),
+    )
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('Project data "notes.md" (doc, 16 chars)')
+    expect(result.output).toContain('23456')
+    expect(result.output).toContain('Next offset: 7 of 16')
+  })
+
+  test('refuses project data when no library is configured', async () => {
+    const list = await registry.execute(call('list_project_data', {}), host())
+    expect(list.ok).toBe(false)
+    expect(list.blocked).toBe(true)
+    const read = await registry.execute(call('read_project_data', { name: 'notes.md' }), host())
+    expect(read.ok).toBe(false)
+    expect(read.blocked).toBe(true)
+  })
+
   test('refuses GitHub when no account is connected', async () => {
     const result = await registry.execute(
       call('github', { action: 'list_issues', repo: 'owner/name' }),

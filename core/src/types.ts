@@ -114,6 +114,20 @@ export interface SavedArtifact {
   title: string
 }
 
+/** A named entry in a project's data library (stored as an artifact). */
+export interface ProjectDataSummary {
+  id: string
+  title: string
+  kind: 'doc' | 'table'
+  bytes: number
+  updatedAt: number
+}
+
+/** Full project data library entry used by the agent's read tool. */
+export interface ProjectDataRecord extends ProjectDataSummary {
+  content: string
+}
+
 /** What the agent learns about the rendered preview. */
 export interface PreviewPerformance {
   ttfbMs?: number
