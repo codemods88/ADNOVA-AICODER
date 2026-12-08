@@ -519,15 +519,6 @@ export class AgentOrchestrator {
         at,
       })
       this.bus.emit({
-        type: 'task_finished',
-        runId: run.id,
-        taskId: 'plan',
-        role: 'manager',
-        status: 'failed',
-        summary: message,
-        at: Date.now(),
-      })
-      this.bus.emit({
         type: 'run_finished',
         runId: run.id,
         status: 'failed',
@@ -549,8 +540,11 @@ function canHandoff(
   signal?: AbortSignal,
 ): boolean {
   if (result.status !== 'failed' || run.status === 'cancelled' || signal?.aborted) return false
-  // These failures need an administrator or the user, not another agent.
-  return !/budget|spend limit|allotment|spend cap|quota/i.test(result.summary)
+  // These failures need an administrator or the user, not another agent retrying
+  // the same blocked action. A denied approval is a user decision, so it is
+  // terminal; budget refusals already are.
+  if (result.denied) return false
+  return !/budget|spend limit|allotment|spend cap|quota|denied|approval/i.test(result.summary)
 }
 
 function eventStatus(status: Subtask['status'] | OrchestratorRun['status']): 'success' | 'failed' | 'cancelled' {

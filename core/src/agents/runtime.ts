@@ -87,6 +87,10 @@ export interface RunResult {
   modelId: string
   messages: ChatMessage[]
   verification: VerificationSummary
+  /** True when a tool call was denied approval during the run. */
+  denied?: boolean
+  /** True when the run failed because the model provider could not be reached. */
+  providerFailed?: boolean
 }
 
 /**
@@ -104,6 +108,8 @@ export class AgentRun {
   private abort = new AbortController()
   private registry: ToolRegistry
   private completed = false
+  private denied = false
+  private providerFailed = false
   status: 'idle' | 'running' | 'paused' | 'success' | 'failed' | 'cancelled' = 'idle'
 
   constructor(private options: AgentRunOptions) {
@@ -385,6 +391,7 @@ export class AgentRun {
             askUser: this.askUser,
           })
           const durationMs = Date.now() - started
+          if (outcome.denied) this.denied = true
           if (outcome.ok && ['write_file', 'replace_in_file', 'apply_patch', 'delete_file'].includes(call.function.name)) {
             edited = true
           }
@@ -451,6 +458,8 @@ export class AgentRun {
           modelId,
           messages,
           verification: { verified: false, checks: failedLabels },
+          denied: this.denied,
+          providerFailed: this.providerFailed,
         }
       }
 
@@ -494,10 +503,13 @@ export class AgentRun {
         modelId,
         messages,
         verification,
+        denied: this.denied,
+        providerFailed: this.providerFailed,
       }
     } catch (err) {
       const cancelled = signal.aborted || err instanceof AbortError
       this.completed = true
+      if (!cancelled) this.providerFailed = true
       this.status = cancelled ? 'cancelled' : 'failed'
       const message = cancelled
         ? 'Run cancelled'
@@ -517,6 +529,8 @@ export class AgentRun {
         modelId,
         messages,
         verification: { verified: false, checks: [] },
+        denied: this.denied,
+        providerFailed: this.providerFailed,
       }
     }
   }
