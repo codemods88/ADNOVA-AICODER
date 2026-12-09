@@ -228,6 +228,25 @@ CREATE TABLE IF NOT EXISTS agent_activity (
 CREATE INDEX IF NOT EXISTS idx_agent_activity_run ON agent_activity(run_id);
 `),
   },
+  {
+    version: 13,
+    name: 'agent activity text ids',
+    up: (db) =>
+      db.exec(`
+ALTER TABLE agent_activity RENAME TO agent_activity_legacy;
+CREATE TABLE agent_activity (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL,
+  activity_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+INSERT INTO agent_activity (id, conversation_id, run_id, activity_json, created_at)
+  SELECT 'act_' || id, conversation_id, run_id, activity_json, created_at FROM agent_activity_legacy;
+DROP TABLE agent_activity_legacy;
+CREATE INDEX IF NOT EXISTS idx_agent_activity_run ON agent_activity(run_id);
+`),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version
