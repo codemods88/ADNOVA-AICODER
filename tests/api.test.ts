@@ -407,7 +407,7 @@ describe('projects, files and git', () => {
 
     // The finished run is written to the workspace memory so the next run
     // knows what was done and what still needs doing.
-    const memoryPath = join(dataDir, 'workspaces', projectId, 'AGENT_MEMORY.md')
+    const memoryPath = join(dataDir, '.adnova', 'memory', projectId, 'AGENT_MEMORY.md')
     const memoryDeadline = Date.now() + 5_000
     while (!existsSync(memoryPath) && Date.now() < memoryDeadline) await Bun.sleep(50)
     const memoryText = await readFile(memoryPath, 'utf8')

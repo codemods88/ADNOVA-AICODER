@@ -74,7 +74,10 @@ async function main() {
     secrets: projectSecrets,
   })
   const git = new GitService(workspaces)
-  const memories = new WorkspaceMemory((projectId) => workspaces.rootFor(projectId).root)
+  const memories = new WorkspaceMemory(
+    (projectId) => workspaces.rootFor(projectId).root,
+    (projectId) => join(config.dataDir, '.adnova', 'memory', projectId),
+  )
   const previews = new PreviewManager(workspaces, { secrets: projectSecrets })
   const terminals = new TerminalManager(workspaces, { secrets: projectSecrets })
   const usage = new UsageLedger(db)

@@ -176,7 +176,10 @@ describe('WorkspaceMemory store', () => {
   test('serialises concurrent updates and persists the markdown file', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'adnova-memory-'))
     try {
-      const memory = new WorkspaceMemory(() => dir)
+      const memory = new WorkspaceMemory(
+        () => dir,
+        () => join(dir, '.adnova', 'memory'),
+      )
       await Promise.all([
         memory.remember('prj_1', { done: ['Created the API'] }),
         memory.remember('prj_1', { next: ['Add authentication'] }),

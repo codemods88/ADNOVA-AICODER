@@ -502,7 +502,7 @@ export function createRoutes(app: App): Router {
     const info = await stat(target).catch(() => null)
     if (!info) throw new HttpError(404, 'Path not found')
     const entries = info.isDirectory()
-      ? await listTree(target, root, depth, new Set(['node_modules', '.git', 'dist', '.next']))
+      ? await listTree(target, root, depth, new Set(['node_modules', '.git', 'dist', '.next', '.adnova', 'bun.lock', 'bun.lockb', '.env', '.env.local', 'AGENT_MEMORY.md']))
       : [{ path, type: 'file', size: info.size }]
     return json({ path, entries })
   }))
@@ -2354,7 +2354,7 @@ async function buildProjectContext(app: App, projectId: string, extra?: string):
   try {
     const entries = await readdir(root, { withFileTypes: true })
     const listing = entries
-      .filter((e) => !['node_modules', '.git'].includes(e.name))
+      .filter((e) => !['node_modules', '.git', '.adnova', 'bun.lock', 'bun.lockb', '.env', '.env.local', 'AGENT_MEMORY.md'].includes(e.name))
       .slice(0, 60)
       .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
       .join('\n')
@@ -2362,7 +2362,7 @@ async function buildProjectContext(app: App, projectId: string, extra?: string):
   } catch {
     /* empty workspace */
   }
-  for (const candidate of ['README.md', 'package.json', 'AGENTS.md', '.adnova-template']) {
+  for (const candidate of ['README.md', 'package.json', 'AGENTS.md']) {
     const path = join(root, candidate)
     if (existsSync(path)) {
       const text = await readFile(path, 'utf8').catch(() => '')

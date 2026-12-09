@@ -15,14 +15,20 @@ import {
 /**
  * Reads and writes the per-project AGENT_MEMORY.md file. Writes are serialised
  * per project so concurrent runs cannot clobber each other's entries.
+ *
+ * Memory lives outside the workspace (under .adnova/memory/) so it never
+ * appears in the Explorer or clutters the user's project files.
  */
 export class WorkspaceMemory {
   private queues = new Map<string, Promise<unknown>>()
 
-  constructor(private readonly rootFor: (projectId: string) => string) {}
+  constructor(
+    private readonly rootFor: (projectId: string) => string,
+    private readonly memoryRootFor: (projectId: string) => string,
+  ) {}
 
   pathFor(projectId: string): string {
-    return join(this.rootFor(projectId), MEMORY_FILE)
+    return join(this.memoryRootFor(projectId), MEMORY_FILE)
   }
 
   async read(projectId: string): Promise<string> {
@@ -64,7 +70,7 @@ export class WorkspaceMemory {
         const updated = mutate(current)
         // `recordRun` returns the same object when the run was already recorded.
         if (updated === current) return
-        const root = this.rootFor(projectId)
+        const root = this.memoryRootFor(projectId)
         await mkdir(root, { recursive: true })
         await writeFile(this.pathFor(projectId), renderMemory(updated), 'utf8')
       })
