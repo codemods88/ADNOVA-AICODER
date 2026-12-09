@@ -862,7 +862,7 @@ export function createRoutes(app: App): Router {
     if (body.maxTokens !== undefined && (!Number.isFinite(maxTokens) || maxTokens < 0)) {
       throw new HttpError(400, 'maxTokens must be zero or positive')
     }
-    const maxSteps = body.maxSteps === null || body.maxSteps === undefined ? 12 : Number(body.maxSteps)
+    const maxSteps = body.maxSteps === null || body.maxSteps === undefined ? 100 : Number(body.maxSteps)
     if (body.maxSteps !== undefined && (!Number.isFinite(maxSteps) || maxSteps < 1)) {
       throw new HttpError(400, 'maxSteps must be positive')
     }
@@ -1039,7 +1039,7 @@ export function createRoutes(app: App): Router {
         finishedAt: row.finished_at,
         maxCostUsd: row.max_cost_usd ?? 0,
         maxTokens: row.max_tokens ?? 0,
-        maxSteps: row.max_steps ?? 12,
+        maxSteps: row.max_steps ?? 100,
         maxDurationMs: row.max_duration_ms ?? 600000,
       },
       events: app.orchestrator.bus.eventsFor(row.id),

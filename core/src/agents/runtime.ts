@@ -272,7 +272,7 @@ export class AgentRun {
     // Only vision models get the pixels; everyone else keeps the text findings.
     const seesImages = Boolean(model.supportsVision)
     const tools = this.options.tools ?? toolDefinitions()
-    const maxSteps = this.options.maxSteps ?? 50
+    const maxSteps = this.options.maxSteps ?? 100
     const initialImages = seesImages ? this.options.images : undefined
     const messages: ChatMessage[] = [
       {
