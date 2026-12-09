@@ -303,6 +303,9 @@ export class AgentRun {
     let failedChecks: VerifyCheck[] = []
     let edited = false
     let verificationFailure: string | null = null
+    /** Tracks files that repeatedly fail with ENOENT to auto-clear stale memory. */
+    const failedFileReads = new Map<string, number>()
+    const MAX_FAILED_READS = 3
     this.status = 'running'
     this.emit({ type: 'run_started', role: this.options.role, task: this.options.task, modelId })
 
@@ -461,6 +464,26 @@ export class AgentRun {
               ? output
               : `ERROR: ${outcome.blocked ? 'Blocked by policy. ' : ''}${output}`,
           })
+          // Track repeated ENOENT failures on the same file to auto-clear stale memory.
+          if (
+            !outcome.ok &&
+            call.function.name === 'read_file' &&
+            /ENOENT: no such file or directory/.test(outcome.output ?? '')
+          ) {
+            const filePath = String(args.path ?? '')
+            const count = (failedFileReads.get(filePath) ?? 0) + 1
+            failedFileReads.set(filePath, count)
+            if (count >= MAX_FAILED_READS) {
+              if (this.options.clearMemory) {
+                await this.options.clearMemory()
+                failedFileReads.clear()
+                messages.push({
+                  role: 'user',
+                  content: `Project memory was automatically cleared because the file "${filePath}" could not be found after ${count} attempts. The memory may have contained stale references.`,
+                })
+              }
+            }
+          }
           if (outcome.images?.length && seesImages) {
             messages.push({
               role: 'user',
