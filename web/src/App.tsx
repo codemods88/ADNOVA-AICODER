@@ -5,6 +5,7 @@ import { ProjectsScreen } from './screens/Projects'
 import { WorkspaceScreen } from './screens/Workspace'
 import { AdminScreen } from './screens/Admin'
 import { SettingsScreen } from './screens/Settings'
+import { StatsScreen } from './screens/StatsScreen'
 import { ChatIcon, LogoutIcon, MoonIcon, SunIcon } from './components/Icons'
 import { Logo } from './components/Logo'
 import {
@@ -15,7 +16,7 @@ import {
 } from './budgetAlerts'
 
 export type Theme = 'dark' | 'light'
-export type View = 'projects' | 'workspace' | 'admin' | 'settings'
+export type View = 'projects' | 'workspace' | 'admin' | 'settings' | 'stats'
 
 interface Toast {
   id: number
@@ -280,6 +281,11 @@ export function App() {
           <button className={view === 'settings' ? 'active' : ''} onClick={() => setView('settings')}>
             Settings
           </button>
+          {me.user.role !== 'admin' && (
+            <button className={view === 'stats' ? 'active' : ''} onClick={() => setView('stats')}>
+              Stats
+            </button>
+          )}
         </nav>
         <div className="topbar-right">
           {budget && (budget.limitUsd > 0 || budget.dailyLimitUsd > 0) && (() => {
@@ -355,6 +361,9 @@ export function App() {
         )}
         {view === 'admin' && me.user.role === 'admin' && (
           <AdminScreen notify={notify} onOpenSettings={() => setView('settings')} />
+        )}
+        {view === 'stats' && (
+          <StatsScreen me={me} theme={theme} setTheme={setTheme} notify={notify} onChanged={refreshMe} />
         )}
       </main>
       <ToastStack toasts={toasts} />

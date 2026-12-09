@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { redactSecrets, scrubEnv } from '@adnova/core'
+import { augmentPath, redactSecrets, scrubEnv } from '@adnova/core'
 import type { WorkspaceManager } from './workspace'
 
 export interface PreviewState {
@@ -130,7 +130,7 @@ export class PreviewManager {
 
       const proc = Bun.spawn(command.argv, {
         cwd: workspace.root,
-        env: {
+        env: augmentPath({
           ...scrubEnv(process.env),
           ...injected,
           PORT: String(port),
@@ -139,7 +139,7 @@ export class PreviewManager {
           CI: '1',
           NO_COLOR: '1',
           FORCE_COLOR: '0',
-        } as Record<string, string>,
+        }),
         stdout: 'pipe',
         stderr: 'pipe',
       })
@@ -506,6 +506,21 @@ export function detectPortFromLine(rawLine: string): number | null {
   return port
 }
 
+/**
+ * Resolves a package manager to an executable that can be spawned even when it
+ * is not on the inherited PATH (for example bun running a server script).
+ */
+function resolveManager(manager: string): string {
+  if (typeof Bun !== 'undefined' && typeof Bun.which === 'function') {
+    const found = Bun.which(manager)
+    if (found) return found
+  }
+  if (manager === 'bun' && typeof process !== 'undefined' && process.execPath) {
+    return process.execPath
+  }
+  return manager
+}
+
 async function detectCommand(
   root: string,
 ): Promise<{ kind: 'static' | 'script' | 'none'; description: string; argv?: string[] }> {
@@ -527,7 +542,7 @@ async function detectCommand(
         return {
           kind: 'script',
           description: `${manager} run ${script}`,
-          argv: [manager, 'run', script],
+          argv: [resolveManager(manager), 'run', script],
         }
       }
     } catch {

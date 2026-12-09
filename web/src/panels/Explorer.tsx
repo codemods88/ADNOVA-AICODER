@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, uploadProjectFile, type FileEntry, type Integration } from '../api'
-import { ArtifactIcon, BranchIcon, FilesIcon, RefreshIcon, SearchIcon, UploadIcon } from '../components/Icons'
+import { ArtifactIcon, BranchIcon, FilesIcon, RefreshIcon, SearchIcon, TrashIcon, UploadIcon } from '../components/Icons'
 import {
   MAX_ARTIFACT_CHARS,
   artifactKindForPath,
@@ -248,6 +248,20 @@ export function Explorer({
     }
   }
 
+  const deleteFile = async (path: string) => {
+    if (!confirm(`Are you sure you want to delete ${path}?`)) return
+    try {
+      await api<{ ok: boolean }>(`/api/projects/${projectId}/file`, {
+        method: 'DELETE',
+        body: { path },
+      })
+      notify('File deleted')
+      await loadTree()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not delete file', 'err')
+    }
+  }
+
   const commit = async () => {
     if (!commitMessage.trim()) return
     setCommitting(true)
@@ -399,6 +413,16 @@ export function Explorer({
                         onClick={() => void saveAsArtifact(entry.path)}
                       >
                         <ArtifactIcon size={12} />
+                      </button>
+                    )}
+                    {entry.type === 'file' && (
+                      <button
+                        className="tree-action"
+                        title={`Delete ${entry.path}`}
+                        aria-label={`Delete ${entry.path}`}
+                        onClick={() => void deleteFile(entry.path)}
+                      >
+                        <TrashIcon size={12} />
                       </button>
                     )}
                   </div>

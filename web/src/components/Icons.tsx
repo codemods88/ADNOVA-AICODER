@@ -103,3 +103,7 @@ export const UploadIcon = (p: IconProps) => (
 export const ArtifactIcon = (p: IconProps) => (
   <Icon {...p}><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v5h5M12 11v6M9 14h6" /></Icon>
 )
+
+export const TrashIcon = (p: IconProps) => (
+  <Icon {...p}><path d="M3 6h18M17 6l-5-5h-6l5-5M9 6l-3 9h6l3-9M9 6l3 9h-6l-3-9" /></Icon>
+)

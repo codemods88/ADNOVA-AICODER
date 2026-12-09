@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { assertNoSymlinkEscape, redactSecrets, resolveInside, scrubEnv } from '@adnova/core'
+import { assertNoSymlinkEscape, augmentPath, redactSecrets, resolveInside, scrubEnv, shellArgs } from '@adnova/core'
 import type { CommandResult, RunCommandOptions } from '@adnova/core'
 
 export interface Workspace {
@@ -147,11 +147,11 @@ export class WorkspaceManager {
     const timeoutMs = Math.min(options.timeoutMs ?? 120_000, 600_000)
     const injected = this.options.secrets?.(projectId) ?? {}
     const redactions = Object.values(injected)
-    const env = {
+    const env = augmentPath({
       ...scrubEnv(process.env),
       ...injected,
       ...(options.env ?? {}),
-    }
+    })
 
     if (this.options.sandboxMode === 'docker') {
       const image = this.options.dockerImage ?? 'node:22-bookworm-slim'
@@ -191,16 +191,8 @@ export class WorkspaceManager {
 
     const limit = Bun.which('prlimit')
     const argv = limit
-      ? [
-          limit,
-          '--as=2147483648',
-          '--nproc=512',
-          '--cpu=600',
-          'bash',
-          '-lc',
-          command,
-        ]
-      : ['bash', '-lc', command]
+      ? [limit, '--as=2147483648', '--nproc=512', '--cpu=600', ...shellArgs(command)]
+      : shellArgs(command)
     return this.spawnAndCollect(argv, workspace.root, timeoutMs, env, started, options.signal, redactions)
   }
 

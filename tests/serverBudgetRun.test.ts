@@ -113,7 +113,7 @@ beforeAll(async () => {
   })
 
   dataDir = await mkdtemp(join(tmpdir(), 'adnova-server-budget-'))
-  serverProc = Bun.spawn(['bun', 'server/src/index.ts'], {
+  serverProc = Bun.spawn([process.execPath, 'server/src/index.ts'], {
     cwd: join(import.meta.dir, '..'),
     env: {
       ...process.env,
@@ -167,7 +167,9 @@ describe('server budget reservation lifecycle', () => {
         kind: 'openai',
         label: 'Paid',
         baseUrl: `http://127.0.0.1:${fake!.port}/v1`,
-        models: [{ name: 'server-budget-coder' }],
+        // The fake server runs on loopback, but this model stands in for a paid
+        // upstream, so mark it explicitly non-local.
+        models: [{ name: 'server-budget-coder', local: false }],
       },
     })
     expect(provider.status).toBe(200)

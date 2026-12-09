@@ -117,7 +117,10 @@ export function ChatPanel({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     const text = draft.trim() || (attachments.length ? 'Use the attached project data.' : '')
-    if (!text || busy || attaching) return
+    if (!text || attaching) return
+    // Allow sending messages even when agent is working;
+    // the agent will incorporate the message into its current/subsequent task.
+    // If the agent is paused, the message will be processed after resume.
     const sentAttachments = attachments
     setDraft('')
     setAttachments([])
@@ -482,9 +485,9 @@ export function ChatPanel({
           <button
             className="btn btn-primary btn-sm"
             type="submit"
-            disabled={busy || attaching || (!draft.trim() && !attachments.length)}
+            disabled={attaching || (!draft.trim() && !attachments.length)}
           >
-            {busy ? 'Working…' : 'Send'}
+            {busy ? 'Send message' : 'Send'}
           </button>
         </div>
       </form>

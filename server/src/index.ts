@@ -608,6 +608,29 @@ async function main() {
             JSON.stringify({ runId: event.runId, usage: run?.usage ?? null, costUsd: run?.costUsd ?? 0 }),
           )
         }
+        // Persist agent activity events to DB so they survive page refreshes
+        // and agent completion. Save the subtasks and usage as an activity record.
+        if (row.conversation_id && run?.subtasks) {
+          try {
+            const activitySummary = JSON.stringify({
+              runId: event.runId,
+              status: event.status,
+              subtasks: run?.subtasks ?? [],
+              usage: run?.usage ?? {},
+              costUsd: run?.costUsd ?? 0,
+            })
+            db.run(
+              'INSERT INTO agent_activity (id, conversation_id, run_id, activity_json, created_at) VALUES (?, ?, ?, ?, ?)',
+              `act_${crypto.randomUUID().slice(0, 12)}`,
+              row.conversation_id,
+              event.runId,
+              activitySummary,
+              Date.now(),
+            )
+          } catch (err) {
+            console.error('[adnova] failed to persist agent activity', err)
+          }
+        }
       }
       setTimeout(() => {
         subscribers.delete(event.runId)

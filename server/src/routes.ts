@@ -21,10 +21,12 @@ import { insertArtifact, projectDataContext, readProjectData, validateArtifact }
 import { ReviewError } from './review'
 import {
   buildProvider,
+  defaultModelsFor,
   type AgentEvent,
   type ChatImage,
   type ProjectDataRecord,
   type ProviderConfig,
+  isPrivateProviderUrl,
 } from '@adnova/core'
 
 interface AuthedCtx extends RequestContext {
@@ -596,7 +598,8 @@ export function createRoutes(app: App): Router {
     await mkdir(join(absolute, '..'), { recursive: true })
     await writeFile(absolute, new Uint8Array(await file.arrayBuffer()))
     app.activity(project.id, ctx.user.id, 'file.uploaded', name)
-    return json({ ok: true, path: relative(app.workspaces.rootFor(project.id).root, absolute) })
+    const uploaded = relative(app.workspaces.rootFor(project.id).root, absolute).replace(/\\/g, '/')
+    return json({ ok: true, path: uploaded })
   }))
 
   router.get('/api/projects/:id/download', auth(async (ctx) => {
@@ -817,11 +820,13 @@ export function createRoutes(app: App): Router {
     const selectedModel =
       body.model ??
       (modelsForUser.find((model) => model.id === app.getGateway().defaultModel)?.id ?? modelsForUser[0]?.id)
+    // Check the plan first so a model the account cannot use reports why (the
+    // plan's model list) instead of a generic availability error.
+    const quota = app.usage.checkRunQuota(ctx.user.id, selectedModel)
+    if (!quota.ok) throw new HttpError(quota.status, quota.reason)
     if (!selectedModel || !modelsForUser.some((model) => model.id === selectedModel)) {
       throw new HttpError(403, 'This model is not available to your account')
     }
-    const quota = app.usage.checkRunQuota(ctx.user.id, selectedModel)
-    if (!quota.ok) throw new HttpError(quota.status, quota.reason)
 
     // Per-project budget enforcement.
     const projectSettings = project.settings_json ? JSON.parse(project.settings_json) : {}
@@ -1219,10 +1224,23 @@ export function createRoutes(app: App): Router {
     if (!config) throw new HttpError(404, 'Unknown provider')
     const discovered = await discoverProviderModels(config)
     const existing = new Map((config.models ?? []).map((model) => [model.name, model]))
-    const local = config.models?.find((model) => model.local !== undefined)?.local
-    const models = discovered.map(
-      (name) => existing.get(name) ?? { name, ...(local === undefined ? {} : { local }) },
-    )
+    const providerLocal =
+      config.kind === 'ollama' ||
+      config.kind === 'mock' ||
+      (config.kind === 'openai' && isPrivateProviderUrl(config.baseUrl))
+    const models = discovered.map((name) => {
+      const existingEntry = existing.get(name)
+      return {
+        ...(existingEntry || { name }),
+        local: existingEntry?.local === true ? true : providerLocal,
+      }
+    })
+    // Also update existing models not in discovered list
+    for (const model of config.models ?? []) {
+      if (!discovered.includes(model.name)) {
+        model.local = model.local === true ? true : providerLocal
+      }
+    }
     await app.saveProvider({ ...config, models })
     app.audit(ctx.user.id, 'provider.models_refreshed', config.id, { models: models.length }, ctx.ip)
     return json({ ok: true, models: discovered, providers: visibleProviders(ctx.user) })
@@ -1287,7 +1305,8 @@ export function createRoutes(app: App): Router {
   router.put('/api/admin/models/:id/price', admin(async (ctx) => {
     const model = app.getGateway().listModels().find((entry) => entry.id === ctx.params.id)
     if (!model) throw new HttpError(404, 'Model not found')
-    if (model.local) throw new HttpError(400, 'Local models have no per-token price')
+    // A local model defaults to free, but an administrator may still assign a
+    // price when it proxies a paid upstream.
     const body = await ctx.body<{ inputPerMTokens?: unknown; outputPerMTokens?: unknown }>()
     const input = Number(body.inputPerMTokens)
     const output = Number(body.outputPerMTokens)
@@ -1375,11 +1394,10 @@ export function createRoutes(app: App): Router {
         })
         const existing = new Map((existingConfig?.models ?? []).map((model) => [model.name, model]))
         models = discovered.map((name) => existing.get(name) ?? { name })
-      } catch (err) {
-        // Editing a label must not discard a working catalog while the endpoint
-        // is temporarily offline. A new connection still reports the failure.
+      } catch {
+        // An unreachable provider must still be saveable so its owner can fix
+        // the key and use the Test button. Keep any catalog we already had.
         if (existingConfig?.models?.length) models = existingConfig.models
-        else throw err
       }
     }
     if (typeof body.free === 'boolean') {

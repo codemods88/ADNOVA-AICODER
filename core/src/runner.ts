@@ -1,5 +1,7 @@
 /** Local, non-containerised command runner used by the CLI, desktop and tests. */
 
+import { augmentPath, shellArgs } from './shell'
+
 export interface CommandResult {
   exitCode: number
   stdout: string
@@ -32,8 +34,8 @@ export class LocalCommandRunner implements CommandRunner {
     const started = Date.now()
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     const cwd = options.cwd ?? this.defaults.cwd
-    const env = { ...(this.defaults.env ?? {}), ...(options.env ?? {}) }
-    const proc = Bun.spawn(['bash', '-lc', command], {
+    const env = augmentPath({ ...(this.defaults.env ?? {}), ...(options.env ?? {}) })
+    const proc = Bun.spawn(shellArgs(command), {
       cwd,
       env,
       stdin: options.stdin ? 'pipe' : 'ignore',

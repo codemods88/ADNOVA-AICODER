@@ -1,5 +1,5 @@
 ﻿import { existsSync, statSync } from 'node:fs'
-import { mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, relative } from 'node:path'
 import type {
   ArtifactDraft,
@@ -159,6 +159,33 @@ const TOOLS: ToolDefinition[] = [
     parameters: {
       type: 'object',
       properties: { path: { type: 'string', description: 'Relative path' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'move_file',
+    description:
+      'Move or rename a file or directory inside the workspace. Parent directories of the destination are created. Existing destinations are not overwritten unless overwrite is "true".',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Current relative path' },
+        to: { type: 'string', description: 'New relative path' },
+        overwrite: {
+          type: 'string',
+          description: '"true" to replace an existing destination, default "false"',
+          default: 'false',
+        },
+      },
+      required: ['path', 'to'],
+    },
+  },
+  {
+    name: 'create_directory',
+    description: 'Create a directory (and any missing parents) in the workspace.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Relative directory path' } },
       required: ['path'],
     },
   },
@@ -563,6 +590,43 @@ export class ToolRegistry {
             ok: true,
             output: `${existed ? 'Updated' : 'Created'} ${path} (${content.length} bytes)`,
           }
+        }
+        case 'create_directory': {
+          await mkdir(absolute, { recursive: true })
+          return { ok: true, output: `Created directory ${path}` }
+        }
+        case 'move_file': {
+          const to = stringArg(args, 'to').trim()
+          if (!to) return { ok: false, output: 'to is required' }
+          const destination = resolveInside(host.workspace, to)
+          assertNoSymlinkEscape(host.workspace, destination)
+          if (blocks.some((prefix) => relative(host.workspace, destination).startsWith(prefix))) {
+            return { ok: false, blocked: true, output: `Path "${to}" is protected` }
+          }
+          if (destination === host.workspace) {
+            return { ok: false, output: 'Cannot move onto the workspace root' }
+          }
+          if (!existsSync(absolute)) return { ok: false, output: `${path} does not exist` }
+          if (destination === absolute) return { ok: false, output: 'Source and destination are the same' }
+          if (existsSync(destination)) {
+            if (stringArg(args, 'overwrite') !== 'true') {
+              return { ok: false, output: `${to} already exists; pass overwrite: "true" to replace it.` }
+            }
+            const approved = await host.requestApproval({
+              runId: host.runIdForApproval?.(),
+              callId: call.id,
+              name,
+              args,
+              reason: `Overwrite existing path ${to}`,
+            })
+            if (!approved) return { ok: false, denied: true, output: 'User denied the overwrite.' }
+            await rm(destination, { recursive: true, force: true })
+          }
+          await withLock(this.locks, destination, async () => {
+            await mkdir(dirname(destination), { recursive: true })
+            await rename(absolute, destination)
+          })
+          return { ok: true, output: `Moved ${path} to ${to}` }
         }
         case 'replace_in_file': {
           const search = stringArg(args, 'search')

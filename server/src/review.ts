@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
-import { PatchError, applyHunks, assertNoSymlinkEscape, fileDiff, parseUnifiedDiff, resolveInside } from '@adnova/core'
+import {
+  PatchError,
+  applyHunks,
+  assertNoSymlinkEscape,
+  fileDiff,
+  findGit,
+  parseUnifiedDiff,
+  resolveInside,
+} from '@adnova/core'
 import type { PatchHunk } from '@adnova/core'
 
 /** Dirs that are dependencies or build output, never part of a review. */
@@ -359,9 +367,10 @@ async function readTree(root: string): Promise<Tree> {
 }
 
 async function gitHunks(beforePath: string, afterPath: string): Promise<PatchHunk[] | null> {
+  const git = findGit() ?? 'git'
   try {
     const proc = Bun.spawn(
-      ['git', 'diff', '--no-index', '--no-color', '--unified=3', '--', beforePath, afterPath],
+      [git, 'diff', '--no-index', '--no-color', '--unified=3', '--', beforePath, afterPath],
       { stdout: 'pipe', stderr: 'ignore' },
     )
     const output = await new Response(proc.stdout).text()

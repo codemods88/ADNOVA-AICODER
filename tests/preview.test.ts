@@ -174,7 +174,7 @@ async function socketOutcome(
 
 beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'adnova-preview-'))
-  serverProc = Bun.spawn(['bun', 'server/src/index.ts'], {
+  serverProc = Bun.spawn([process.execPath, 'server/src/index.ts'], {
     cwd: join(import.meta.dir, '..'),
     env: {
       ...process.env,

@@ -744,7 +744,7 @@ export function buildProvider(config: ProviderConfig): Provider {
 }
 
 /** Loopback/private OpenAI-compatible servers do not need a dummy API key. */
-function isPrivateProviderUrl(baseUrl: string): boolean {
+export function isPrivateProviderUrl(baseUrl: string): boolean {
   try {
     const host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '')
     if (
@@ -771,11 +771,13 @@ export function defaultModelsFor(provider: ProviderConfig): ModelInfo[] {
     ? provider.models
     : [{ name: provider.kind === 'ollama' ? 'qwen2.5-coder:7b' : 'gpt-4o-mini' }]
   return entries.map((entry) => {
-    const local =
-      entry.local ??
-      (provider.kind === 'ollama' ||
-        provider.kind === 'mock' ||
-        (provider.kind === 'openai' && !provider.apiKey && isPrivateProviderUrl(provider.baseUrl)))
+    const providerLocal =
+      provider.kind === 'ollama' ||
+      provider.kind === 'mock' ||
+      (provider.kind === 'openai' && isPrivateProviderUrl(provider.baseUrl))
+    // An explicit flag wins, so a local proxy in front of a paid upstream can
+    // still be priced instead of being treated as free inference.
+    const local = entry.local ?? providerLocal
     return {
       id: `${provider.id}:${entry.name}`,
       providerId: provider.id,

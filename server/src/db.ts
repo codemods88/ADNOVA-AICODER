@@ -213,6 +213,21 @@ ALTER TABLE api_tokens ADD COLUMN scopes_json TEXT NOT NULL DEFAULT '["all"]';
 ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER;
 `),
   },
+  {
+    version: 12,
+    name: 'agent activity persistence',
+    up: (db) =>
+      db.exec(`
+CREATE TABLE IF NOT EXISTS agent_activity (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL,
+  activity_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_activity_run ON agent_activity(run_id);
+`),
+  },
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version

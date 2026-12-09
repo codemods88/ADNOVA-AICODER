@@ -421,7 +421,12 @@ export class AgentRun {
           })
           const durationMs = Date.now() - started
           if (outcome.denied) this.denied = true
-          if (outcome.ok && ['write_file', 'replace_in_file', 'apply_patch', 'delete_file'].includes(call.function.name)) {
+          if (
+            outcome.ok &&
+            ['write_file', 'replace_in_file', 'apply_patch', 'delete_file', 'move_file'].includes(
+              call.function.name,
+            )
+          ) {
             edited = true
           }
           if (outcome.visual) {

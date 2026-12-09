@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { LocalCommandRunner, ToolRegistry, type ToolCall, type ToolHost } from '@adnova/core'
 
 let root: string
@@ -221,7 +221,9 @@ describe('command execution', () => {
     const result = await registry.execute(call('run_command', { command: 'echo adnova-ok && pwd' }), host())
     expect(result.ok).toBe(true)
     expect(result.output).toContain('adnova-ok')
-    expect(result.output).toContain(root)
+    // Git Bash prints MSYS-style paths (/tmp/...) for a Windows temp dir, so
+    // match the workspace's basename rather than the native path spelling.
+    expect(result.output).toContain(basename(root))
     expect(result.output).toContain('exit=0')
   })
 

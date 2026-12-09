@@ -1,4 +1,4 @@
-import { redactSecrets, scrubEnv } from '@adnova/core'
+import { augmentPath, findBash, redactSecrets, scrubEnv } from '@adnova/core'
 import type { WorkspaceManager } from './workspace'
 
 interface TerminalSession {
@@ -43,7 +43,7 @@ export class TerminalManager {
     const workspace = this.workspaces.rootFor(projectId)
     const injected = this.secretEnv?.(projectId) ?? {}
     const redactions = Object.values(injected)
-    const bash = Bun.which('bash')
+    const bash = findBash()
     const shell =
       bash && Bun.which('script')
         ? ['script', '-qfc', bash, '/dev/null']
@@ -63,12 +63,12 @@ export class TerminalManager {
     try {
       proc = Bun.spawn(shell, {
         cwd: workspace.root,
-        env: {
+        env: augmentPath({
           ...scrubEnv(process.env),
           ...injected,
           TERM: 'xterm-256color',
           PS1: '\\[\\e[36m\\]adnova\\[\\e[0m\\]:\\w$ ',
-        } as Record<string, string>,
+        }),
         stdin: 'pipe',
         stdout: 'pipe',
         stderr: 'pipe',

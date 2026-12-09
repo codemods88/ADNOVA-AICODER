@@ -79,7 +79,7 @@ beforeAll(async () => {
     },
   })
   dataDir = await mkdtemp(join(tmpdir(), 'adnova-api-'))
-  serverProc = Bun.spawn(['bun', 'server/src/index.ts'], {
+  serverProc = Bun.spawn([process.execPath, 'server/src/index.ts'], {
     cwd: join(import.meta.dir, '..'),
     env: {
       ...process.env,
@@ -790,11 +790,16 @@ describe('administration', () => {
     const overview = await user.request('/api/admin/overview')
     expect(overview.status).toBe(403)
 
+    // Non-admins may manage their own personal providers, but never shared ones.
     const added = await user.request('/api/providers', {
       method: 'POST',
       body: { id: 'sneaky', kind: 'openai', label: 'Sneaky', baseUrl: 'https://example.test/v1' },
     })
-    expect(added.status).toBe(403)
+    expect(added.status).toBe(200)
+    expect(
+      (added.body.providers as Array<{ id: string; scope: string }>).find((entry) => entry.id.endsWith('sneaky'))
+        ?.scope,
+    ).toBe('personal')
 
     const removed = await user.request('/api/providers/ollama', { method: 'DELETE' })
     expect(removed.status).toBe(403)
