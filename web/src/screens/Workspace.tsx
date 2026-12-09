@@ -455,7 +455,6 @@ export function WorkspaceScreen({
         { id: `u-${Date.now()}`, role: 'user', text: `${text}${attachmentNote}`, at: Date.now() },
       ])
     }
-    setActivity([])
     setTasks([])
     setUsage({ tokens: 0, costUsd: 0 })
     setVerification(null)
