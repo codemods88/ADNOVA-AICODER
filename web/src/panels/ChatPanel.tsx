@@ -135,6 +135,7 @@ export function ChatPanel({
   questions,
   usage,
   busy,
+  queuedCount,
   onSend,
   onAttachFiles,
   onPause,
@@ -159,6 +160,8 @@ export function ChatPanel({
   questions: QuestionView[]
   usage: { tokens: number; costUsd: number }
   busy: boolean
+  /** Number of messages queued while the agent is busy. */
+  queuedCount?: number
   onSend: (text: string, attachments?: ProjectDataAttachment[]) => Promise<void> | void
   onAttachFiles?: (files: File[]) => Promise<ProjectDataAttachment[]>
   onPause: () => void
@@ -696,6 +699,9 @@ export function ChatPanel({
                 <PlayIcon size={13} />
                 <span style={{ marginLeft: 4, fontSize: 11 }}>Send</span>
               </>
+            )}
+            {queuedCount && queuedCount > 0 && (
+              <span className="queued-badge">{queuedCount} queued</span>
             )}
           </button>
         </div>

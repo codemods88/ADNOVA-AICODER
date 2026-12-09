@@ -528,6 +528,7 @@ a:hover { text-decoration: underline; }
 .activity-toggle { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 4px; font-size: 11px; font-weight: bold; border: none; background: var(--panel-2); color: var(--muted); border-radius: 3px; cursor: pointer; flex: none; }
 .activity-toggle:hover { background: var(--panel-3); color: var(--text); }
 .activity-toggle:focus { outline: none; }
+.queued-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 16px; padding: 0 4px; margin-left: 6px; font-size: 10px; font-weight: bold; border-radius: 8px; background: var(--accent); color: var(--text); }
 
 /* Compact "what is the agent doing" strip above the composer. */
 .live-activity { border-top: 1px solid var(--border); background: var(--panel-2); }

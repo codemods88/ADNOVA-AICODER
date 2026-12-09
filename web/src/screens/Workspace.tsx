@@ -162,6 +162,9 @@ export function WorkspaceScreen({
   const streamCloseRef = useRef<(() => void) | null>(null)
   /** Attachments sent with the last prompt, so Retry pins the same data. */
   const lastAttachmentsRef = useRef<ProjectDataAttachment[]>([])
+  /** Messages queued while the agent is busy, sent in order after each run finishes. */
+  const [messageQueue, setMessageQueue] = useState<{ text: string; attachments: ProjectDataAttachment[] }[]>([])
+  const isProcessingQueueRef = useRef(false)
 
   const activeFile = files.find((file) => file.path === activePath) ?? null
   const dirtyPaths = files.filter((file) => file.content !== file.savedContent).map((file) => file.path)
@@ -418,6 +421,7 @@ export function WorkspaceScreen({
         streamCloseRef.current?.()
         streamCloseRef.current = null
         void onUsageChanged()
+        void processMessageQueue()
       }
     },
     [addActivity, finishActivity, onUsageChanged],
@@ -445,6 +449,15 @@ export function WorkspaceScreen({
     recordUser = true,
     attachments: ProjectDataAttachment[] = [],
   ) => {
+    // If the agent is busy, queue the message and send it after the current run finishes.
+    if (status === 'planning' || status === 'running') {
+      setMessageQueue((current) => {
+        const next = [...current, { text, attachments }]
+        notify(`Message queued (${next.length}). It will be sent after the current run finishes.`)
+        return next
+      })
+      return
+    }
     lastAttachmentsRef.current = attachments
     const attachmentNote = attachments.length
       ? `\n\nAttached project data: ${attachments.map((item) => item.title).join(', ')}`
@@ -487,6 +500,21 @@ export function WorkspaceScreen({
       const message = err instanceof ApiError ? err.message : 'Could not start the agent run'
       addActivity({ kind: 'error', label: 'Error', detail: message, icon: 'error' })
       notify(message, 'err')
+    }
+  }
+
+  /** Sends the next queued message if the agent is idle. Called when a run finishes. */
+  const processMessageQueue = async () => {
+    if (isProcessingQueueRef.current) return
+    if (messageQueue.length === 0) return
+    if (status === 'planning' || status === 'running') return
+    isProcessingQueueRef.current = true
+    try {
+      const next = messageQueue[0]
+      setMessageQueue((current) => current.slice(1))
+      await send(next.text, true, next.attachments)
+    } finally {
+      isProcessingQueueRef.current = false
     }
   }
 
@@ -850,6 +878,7 @@ export function WorkspaceScreen({
           questions={questions}
           usage={usage}
           busy={status === 'planning' || status === 'running'}
+          queuedCount={messageQueue.length}
           onSend={(text, attachments) => send(text, true, attachments)}
           onAttachFiles={attachData}
           onPause={() => void control('pause')}
