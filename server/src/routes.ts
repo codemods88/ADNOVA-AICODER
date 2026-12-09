@@ -920,6 +920,16 @@ export function createRoutes(app: App): Router {
       [body.context, picked.context, projectDataContext(attachedData)].filter(Boolean).join('\n\n'),
     )
     const memoryContext = await app.memory.prompt(project.id)
+    const secretNames = app.secrets.list(project.id).map((s) => s.name)
+    const vaultContext = secretNames.length
+      ? [
+          'Project vault (secret environment variables):',
+          'The following secret names are available as environment variables in commands.',
+          'Refer to them by name (e.g. $API_KEY) — never print or write their values.',
+          '',
+          ...secretNames.map((name) => `- ${name}`),
+        ].join('\n')
+      : ''
     const conversationContext = history.length
       ? [
           'Earlier messages in this conversation, oldest first:',
@@ -929,7 +939,7 @@ export function createRoutes(app: App): Router {
           ),
         ].join('\n')
       : ''
-    const context = [memoryContext, projectContext, conversationContext].filter(Boolean).join('\n\n')
+    const context = [memoryContext, vaultContext, projectContext, conversationContext].filter(Boolean).join('\n\n')
     const workspaceRoot = app.workspaces.rootFor(project.id).root
     const runId = `arun_${randomUUID().slice(0, 12)}`
     // Atomic check-and-reserve: parallel runs cannot claim the same allowance.
