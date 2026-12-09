@@ -421,7 +421,6 @@ export function WorkspaceScreen({
         streamCloseRef.current?.()
         streamCloseRef.current = null
         void onUsageChanged()
-        void processMessageQueue()
       }
     },
     [addActivity, finishActivity, onUsageChanged],
@@ -512,8 +511,6 @@ export function WorkspaceScreen({
     try {
       const next = messageQueue[0]
       setMessageQueue((current) => current.slice(1))
-      // recordUser=false because the user message was already added to chat
-      // when it was first queued.
       await send(next.text, false, next.attachments)
     } finally {
       isProcessingQueueRef.current = false
@@ -882,6 +879,10 @@ export function WorkspaceScreen({
           busy={status === 'planning' || status === 'running'}
           queuedCount={messageQueue.length}
           onSend={(text, attachments) => send(text, true, attachments)}
+          onClearQueue={() => {
+            setMessageQueue([])
+            notify('Queue cleared')
+          }}
           onAttachFiles={attachData}
           onPause={() => void control('pause')}
           onResume={() => void control('resume')}

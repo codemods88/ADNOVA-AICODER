@@ -15,6 +15,7 @@ import {
   SearchIcon,
   StopIcon,
   TerminalIcon,
+  TrashIcon,
   UploadIcon,
 } from '../components/Icons'
 
@@ -137,6 +138,7 @@ export function ChatPanel({
   busy,
   queuedCount,
   onSend,
+  onClearQueue,
   onAttachFiles,
   onPause,
   onResume,
@@ -163,6 +165,7 @@ export function ChatPanel({
   /** Number of messages queued while the agent is busy. */
   queuedCount?: number
   onSend: (text: string, attachments?: ProjectDataAttachment[]) => Promise<void> | void
+  onClearQueue?: () => void
   onAttachFiles?: (files: File[]) => Promise<ProjectDataAttachment[]>
   onPause: () => void
   onResume: () => void
@@ -734,7 +737,15 @@ export function ChatPanel({
               </button>
             )}
             {queuedCount && queuedCount > 0 && (
-              <span className="queued-badge">{queuedCount} queued</span>
+              <>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => void onClearQueue?.()}
+                >
+                  <TrashIcon size={13} />
+                  <span style={{ marginLeft: 4, fontSize: 11 }}>Clear queue</span>
+                </button>
+              </>
             )}
           </div>
         </div>
