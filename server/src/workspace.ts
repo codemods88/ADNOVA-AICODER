@@ -18,7 +18,7 @@ const TEMPLATES: Record<string, Record<string, string>> = {
 <title>AD NOVA</title>
 <style>body{font-family:system-ui,sans-serif;margin:0;background:#0b1020;color:#e7ecff;display:grid;place-items:center;min-height:100vh}h1{font-size:2rem}</style>
 </head>
-<body><main><h1>It works.</h1><p>Your AD NOVA project is running. Edit server.js to build your API.</p></main></body>
+<body><main><h1>It works.</h1><p>Your AD NOVA project is running. Edit index.html or add files to build your project.</p></main></body>
 </html>
 `,
     'package.json': JSON.stringify(
@@ -27,7 +27,7 @@ const TEMPLATES: Record<string, Record<string, string>> = {
         type: 'module',
         version: '0.1.0',
         private: true,
-        scripts: { start: 'bun server.js', dev: 'bun server.js', typecheck: 'bunx tsc --noEmit' },
+        scripts: { typecheck: 'bunx tsc --noEmit' },
       },
       null,
       2,
@@ -49,45 +49,6 @@ const TEMPLATES: Record<string, Record<string, string>> = {
       null,
       2,
     ),
-    'server.js': `import { createServer } from 'node:http'
-
-const port = Number(process.env.PORT ?? 3000)
-
-const html = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AD NOVA</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#0b1020;color:#e7ecff;display:grid;place-items:center;min-height:100vh}main{text-align:center;padding:2rem}h1{font-size:2rem;margin-bottom:0.5rem}p{opacity:0.8}</style></head><body><main>__BODY__</main></body></html>'
-
-createServer((req, res) => {
-  const url = new URL(req.url ?? '/', 'http://localhost')
-  res.setHeader('content-type', 'application/json')
-  res.setHeader('access-control-allow-origin', '*')
-  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
-  res.setHeader('access-control-allow-headers', 'content-type')
-
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204)
-    res.end()
-    return
-  }
-
-  if (url.pathname === '/api/health') {
-    res.setHeader('content-type', 'application/json')
-    res.writeHead(200)
-    res.end(JSON.stringify({ ok: true, service: 'adnova-project', time: new Date().toISOString() }))
-    return
-  }
-
-  if (url.pathname === '/' || url.pathname === '/index.html') {
-    res.setHeader('content-type', 'text/html')
-    res.writeHead(200)
-    res.end(html.replace('__BODY__', '<h1>It works.</h1><p>Your AD NOVA project is running. Edit server.js to build your API.</p>'))
-    return
-  }
-
-  res.writeHead(404)
-  res.end(JSON.stringify({ ok: false, error: 'not found' }))
-}).listen(port, '0.0.0.0', () => {
-  console.log('AD NOVA project server listening on http://0.0.0.0:' + port)
-})
-`,
   },
   'static-site': {
     'index.html': `<!doctype html>
