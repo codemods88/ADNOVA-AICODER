@@ -64,6 +64,8 @@ export interface ChatRequest {
   temperature?: number
   maxTokens?: number
   signal?: AbortSignal
+  /** Forces the model to call at least one tool when work is pending. */
+  toolChoice?: 'auto' | 'required'
 }
 
 export type ProviderKind = 'ollama' | 'openai' | 'anthropic' | 'mock'

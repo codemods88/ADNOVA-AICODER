@@ -337,7 +337,11 @@ export class AgentOrchestrator {
         suffix: string,
         extra: string,
       ) => {
-        const context = [options.context, summaries.length ? `Progress so far:\n${summaries.join('\n')}` : '']
+        const context = [
+          options.context,
+          `Original user request:\n${run.task}`,
+          summaries.length ? `Progress so far:\n${summaries.join('\n')}` : '',
+        ]
           .filter(Boolean)
           .join('\n\n')
         return new AgentRun({

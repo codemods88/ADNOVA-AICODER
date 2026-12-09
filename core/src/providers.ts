@@ -197,7 +197,7 @@ export class OpenAiCompatibleProvider implements Provider {
           parameters: t.parameters,
         },
       }))
-      body.tool_choice = 'auto'
+      body.tool_choice = request.toolChoice === 'required' ? 'required' : 'auto'
     }
     if (request.temperature !== undefined) body.temperature = request.temperature
     if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens

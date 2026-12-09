@@ -641,11 +641,28 @@ export function ChatPanel({
             </span>
           </div>
           <button
-            className="btn btn-primary btn-sm"
-            type="submit"
-            disabled={attaching || (!draft.trim() && !attachments.length)}
+            className={`btn ${busy ? 'btn-danger' : 'btn-primary'} btn-sm`}
+            type="button"
+            disabled={attaching || (!draft.trim() && !attachments.length && !busy)}
+            onClick={(event) => {
+              if (busy) {
+                void onCancel()
+              } else {
+                void submit(event as React.FormEvent)
+              }
+            }}
           >
-            {busy ? 'Send message' : 'Send'}
+            {busy ? (
+              <>
+                <StopIcon size={13} />
+                <span style={{ marginLeft: 4, fontSize: 11 }}>Stop</span>
+              </>
+            ) : (
+              <>
+                <PlayIcon size={13} />
+                <span style={{ marginLeft: 4, fontSize: 11 }}>Send</span>
+              </>
+            )}
           </button>
         </div>
       </form>

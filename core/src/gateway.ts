@@ -62,6 +62,8 @@ export interface GatewayRequest {
   runId?: string
   /** Falls back to this allowance when the user resolver returns nothing. */
   budget?: BudgetSnapshot
+  /** Forces the model to call at least one tool when work is pending. */
+  toolChoice?: 'auto' | 'required'
 }
 
 export interface GatewayOptions {
