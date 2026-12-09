@@ -23,7 +23,7 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ripgrep ca-certificates util-linux \
+ && apt-get install -y --no-install-recommends git ripgrep ca-certificates util-linux chromium \\
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app/package.json /app/bun.lock ./
