@@ -449,15 +449,6 @@ export function WorkspaceScreen({
     recordUser = true,
     attachments: ProjectDataAttachment[] = [],
   ) => {
-    // If the agent is busy, queue the message and send it after the current run finishes.
-    if (status === 'planning' || status === 'running') {
-      setMessageQueue((current) => {
-        const next = [...current, { text, attachments }]
-        notify(`Message queued (${next.length}). It will be sent after the current run finishes.`)
-        return next
-      })
-      return
-    }
     lastAttachmentsRef.current = attachments
     const attachmentNote = attachments.length
       ? `\n\nAttached project data: ${attachments.map((item) => item.title).join(', ')}`
@@ -467,6 +458,15 @@ export function WorkspaceScreen({
         ...current,
         { id: `u-${Date.now()}`, role: 'user', text: `${text}${attachmentNote}`, at: Date.now() },
       ])
+    }
+    // If the agent is busy, queue the message and send it after the current run finishes.
+    if (status === 'planning' || status === 'running') {
+      setMessageQueue((current) => {
+        const next = [...current, { text, attachments }]
+        notify(`Message queued (${next.length}). It will be sent after the current run finishes.`)
+        return next
+      })
+      return
     }
     setTasks([])
     setUsage({ tokens: 0, costUsd: 0 })
@@ -512,7 +512,9 @@ export function WorkspaceScreen({
     try {
       const next = messageQueue[0]
       setMessageQueue((current) => current.slice(1))
-      await send(next.text, true, next.attachments)
+      // recordUser=false because the user message was already added to chat
+      // when it was first queued.
+      await send(next.text, false, next.attachments)
     } finally {
       isProcessingQueueRef.current = false
     }
