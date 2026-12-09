@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CommandRunner } from './runner'
 
@@ -50,10 +50,42 @@ export function detectVerifyCommands(workspace: string): VerifyPlan[] {
   const scripts = scriptsOf(workspace)
   const manager = packageManager(workspace)
   return SCRIPT_ORDER.filter(
-    (name) => typeof scripts[name] === 'string' && String(scripts[name]).trim().length > 0,
+    (name) => {
+      const script = String(scripts[name] ?? '').trim()
+      if (!script.length) return false
+      // Skip typecheck when there are no TypeScript/JavaScript files to check.
+      // Otherwise `tsc --noEmit` fails with TS18003 ("No inputs were found").
+      if (name === 'typecheck' && !hasSourceFiles(workspace)) return false
+      return true
+    },
   ).map((name) => ({ command: `${manager} run ${name}`, label: name }))
 }
 
+/** Returns true when the workspace contains any source files that a
+ * typecheck would operate on (.ts, .tsx, .js, .jsx). */
+function hasSourceFiles(workspace: string): boolean {
+  const exts = ['.ts', '.tsx', '.js', '.jsx']
+  return existsSync(join(workspace, 'package.json'))
+    ? hasMatchingFile(workspace, exts)
+    : false
+}
+
+function hasMatchingFile(dir: string, exts: string[]): boolean {
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true })
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (hasMatchingFile(full, exts)) return true
+      } else if (exts.some((ext) => entry.name.endsWith(ext))) {
+        return true
+      }
+    }
+  } catch {
+    /* ignore unreadable directories */
+  }
+  return false
+}
 function packageManager(workspace: string): string {
   if (existsSync(join(workspace, 'pnpm-lock.yaml'))) return 'pnpm'
   if (existsSync(join(workspace, 'yarn.lock'))) return 'yarn'

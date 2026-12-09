@@ -139,12 +139,16 @@ describe('preview capture', () => {
     expect(closes).toBe(1)
   })
 
-  test('fails clearly when no browser is installed', async () => {
+  test('returns empty capture when no browser is installed', async () => {
     const original = process.env.ADNOVA_CHROME_PATH
     process.env.ADNOVA_CHROME_PATH = '/nonexistent/chrome-binary'
     try {
       expect(findBrowser()).toBeNull()
-      await expect(capturePage('http://127.0.0.1:9/')).rejects.toThrow('ADNOVA_CHROME_PATH')
+      const result = await capturePage('http://127.0.0.1:9/')
+      expect(result.png.length).toBe(0)
+      expect(result.console.length).toBe(0)
+      expect(result.failedRequests.length).toBe(0)
+      expect(result.interactions.length).toBe(0)
     } finally {
       if (original === undefined) delete process.env.ADNOVA_CHROME_PATH
       else process.env.ADNOVA_CHROME_PATH = original

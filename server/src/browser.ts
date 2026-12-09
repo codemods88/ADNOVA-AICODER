@@ -592,7 +592,28 @@ export async function capturePage(url: string, options: CaptureOptions = {}): Pr
   const settleMs = options.settleMs ?? 400
   const launcher = options.launch ?? launchChrome
   const binary = options.launch ? (findBrowser() ?? 'chrome') : findBrowser()
-  if (!binary) throw new Error(missingBrowserMessage())
+  if (!binary) {
+    // No Chromium available - return an empty capture so the preview still works
+    // without screenshot/console findings.
+    return {
+      png: Buffer.alloc(0),
+      metrics: {
+        title: '',
+        url: '',
+        viewport: { width: viewport.width, height: viewport.height },
+        document: { width: 0, height: 0 },
+        overflow: [],
+        brokenImages: [],
+        contrast: [],
+        tapTargets: [],
+        performance: {},
+        text: '',
+      },
+      console: [],
+      failedRequests: [],
+      interactions: [],
+    }
+  }
 
   const profileDir = await mkdtemp(join(tmpdir(), 'adnova-browser-'))
   let handle: BrowserHandle | null = null
