@@ -177,6 +177,7 @@ export function ChatPanel({
   const [attachments, setAttachments] = useState<ProjectDataAttachment[]>([])
   const [attaching, setAttaching] = useState(false)
   const [activityOpen, setActivityOpen] = useState(false)
+  const [expandedActivity, setExpandedActivity] = useState<Set<string>>(new Set())
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const activityScrollRef = useRef<HTMLDivElement | null>(null)
   const attachInputRef = useRef<HTMLInputElement | null>(null)
@@ -195,6 +196,15 @@ export function ChatPanel({
   const working = status === 'running' || status === 'planning'
   const runningActivity = [...activity].reverse().find((item) => item.status === 'running')
   const activeTask = [...tasks].reverse().find((task) => task.status === 'running')
+  const isActivityExpanded = (id: string) => expandedActivity.has(id)
+  const toggleActivityItem = (id: string) => {
+    setExpandedActivity((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
   const headline = working
     ? (runningActivity?.label ?? (streaming.trim() ? 'Writing response' : 'Thinking'))
     : status === 'paused'
@@ -508,18 +518,30 @@ export function ChatPanel({
         <div className="chat-scroll">
           {activity.length === 0 && <p className="dim" style={{ fontSize: 12.5 }}>No agent activity yet.</p>}
           <div className="activity-list">
-            {activity.map((item) => (
-              <div key={item.id} className="activity-item">
-                <span className="time">{new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
-                <div className="body" style={{ color: item.kind === 'error' ? 'var(--err)' : item.kind === 'tool' ? 'var(--text)' : 'var(--text-dim)' }}>
-                  <span className="activity-glyph" aria-hidden="true"><ActivityGlyph icon={item.icon} /></span>
-                  <strong>{item.label ?? item.text}</strong>
-                  {item.detail && <> <code>{item.detail}</code></>}
-                  {item.status === 'running' && <span className="live-dot" aria-hidden="true" />}
-                  {item.result && <span className="dim"> — {item.result}</span>}
+            {activity.map((item) => {
+              const expanded = expandedActivity.has(item.id)
+              return (
+                <div key={item.id} className="activity-item">
+                  <span className="time">{new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                  <div className="body" style={{ color: item.kind === 'error' ? 'var(--err)' : item.kind === 'tool' ? 'var(--text)' : 'var(--text-dim)' }}>
+                    <span className="activity-glyph" aria-hidden="true"><ActivityGlyph icon={item.icon} /></span>
+                    <button
+                      type="button"
+                      className="activity-toggle"
+                      onClick={() => toggleActivityItem(item.id)}
+                      aria-expanded={expanded}
+                      title={expanded ? 'Collapse' : 'Expand'}
+                    >
+                      {expanded ? '−' : '+'}
+                    </button>
+                    <strong>{item.label ?? item.text}</strong>
+                    {expanded && item.detail && <> <code>{item.detail}</code></>}
+                    {expanded && item.result && <span className="dim"> — {item.result}</span>}
+                    {item.status === 'running' && <span className="live-dot" aria-hidden="true" />}
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </div>
       )}
@@ -551,25 +573,37 @@ export function ChatPanel({
                   The agent has not run any tools yet.
                 </p>
               ) : (
-                activity.map((item) => (
-                  <div key={item.id} className={`live-step ${item.status ?? item.kind}`}>
-                    <span className="live-step-icon" aria-hidden="true">
-                      <ActivityGlyph icon={item.icon} />
-                    </span>
-                    <div className="live-step-main">
-                      <div className="live-step-row">
-                        <span className="live-step-label">{item.label ?? item.text}</span>
-                        {item.detail && <span className="live-step-detail">{item.detail}</span>}
+                activity.map((item) => {
+                  const expanded = expandedActivity.has(item.id)
+                  return (
+                    <div key={item.id} className={`live-step ${item.status ?? item.kind}`}>
+                      <span className="live-step-icon" aria-hidden="true">
+                        <ActivityGlyph icon={item.icon} />
+                      </span>
+                      <button
+                        type="button"
+                        className="activity-toggle"
+                        onClick={() => toggleActivityItem(item.id)}
+                        aria-expanded={expanded}
+                        title={expanded ? 'Collapse' : 'Expand'}
+                      >
+                        {expanded ? '−' : '+'}
+                      </button>
+                      <div className="live-step-main">
+                        <div className="live-step-row">
+                          <span className="live-step-label">{item.label ?? item.text}</span>
+                          {expanded && item.detail && <span className="live-step-detail">{item.detail}</span>}
+                        </div>
+                        {expanded && item.result && <div className="live-step-result">{item.result}</div>}
                       </div>
-                      {item.result && <div className="live-step-result">{item.result}</div>}
+                      <span className="live-step-time">
+                        {item.status === 'running'
+                          ? '…'
+                          : new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                      </span>
                     </div>
-                    <span className="live-step-time">
-                      {item.status === 'running'
-                        ? '…'
-                        : new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                    </span>
-                  </div>
-                ))
+                  )
+                })
               )}
             </div>
           )}
