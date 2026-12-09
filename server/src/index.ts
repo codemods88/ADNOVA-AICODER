@@ -488,6 +488,9 @@ async function main() {
           decisions: clean(entry.decisions),
         })
       },
+      clearMemory: async () => {
+        await memories.clear(projectId)
+      },
       githubToken: userId ? integrations.githubToken(userId) : undefined,
       githubApiBase: config.githubApiBase,
       redact: (text) => secrets.redact(projectId, text),

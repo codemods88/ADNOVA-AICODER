@@ -58,6 +58,8 @@ export interface ToolHost {
   askUser?: (request: { callId: string; question: string; options: string[] }) => Promise<string | null>
   /** Persists durable project memory across runs (server-side only). */
   remember?: (entry: { done?: string[]; next?: string[]; decisions?: string[] }) => Promise<void>
+  /** Clears all project memory entries (server-side only). */
+  clearMemory?: () => Promise<void>
   /** Root directory of the AD NOVA installation, for self-review and self-edit. */
   adnovaRoot?: string
 }
@@ -289,6 +291,16 @@ const TOOLS: ToolDefinition[] = [
           description: 'Durable decisions, conventions or constraints (max 12 items)',
         },
       },
+      required: [],
+    },
+  },
+  {
+    name: 'clear_memory',
+    description:
+      'Clear all project memory (Done, Next, Decisions, Run log). Use this when memory contains stale references to files that no longer exist, or when you want to start fresh. This removes all previously recorded memory entries.',
+    parameters: {
+      type: 'object',
+      properties: {},
       required: [],
     },
   },
@@ -535,6 +547,18 @@ export class ToolRegistry {
           .filter(Boolean)
           .join(', ')
         return { ok: true, output: `Saved to project memory (${saved}).` }
+      }
+
+      if (name === 'clear_memory') {
+        if (!host.clearMemory) {
+          return {
+            ok: false,
+            blocked: true,
+            output: 'Project memory is not available in this run.',
+          }
+        }
+        await host.clearMemory()
+        return { ok: true, output: 'Project memory cleared. All done, next, decisions, and run log entries removed.' }
       }
 
       if (name === 'preview') {

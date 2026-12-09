@@ -60,6 +60,8 @@ export interface AgentRunOptions {
   githubApiBase?: string
   /** Persists durable project memory across runs. */
   remember?: (entry: { done?: string[]; next?: string[]; decisions?: string[] }) => Promise<void>
+  /** Clears all project memory entries (server-side only). */
+  clearMemory?: () => Promise<void>
   /** Preview screenshot and console capture (server wiring). */
   capturePreview?: PreviewCaptureHook
   /** Masks project secret values in tool output before it reaches the model. */
@@ -422,6 +424,7 @@ export class AgentRun {
             capturePreview: this.options.capturePreview,
             askUser: this.askUser,
             remember: this.options.remember,
+            clearMemory: this.options.clearMemory,
           })
           const durationMs = Date.now() - started
           if (outcome.denied) this.denied = true
