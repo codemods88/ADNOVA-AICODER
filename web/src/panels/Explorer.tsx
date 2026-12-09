@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, uploadProjectFile, type FileEntry, type Integration } from '../api'
-import { ArtifactIcon, BranchIcon, FilesIcon, RefreshIcon, SearchIcon, TrashIcon, UploadIcon } from '../components/Icons'
+import { api, downloadProject, uploadProjectFile, type FileEntry, type Integration } from '../api'
+import {
+  ArtifactIcon,
+  BranchIcon,
+  DownloadIcon,
+  FilesIcon,
+  RefreshIcon,
+  SearchIcon,
+  TrashIcon,
+  UploadIcon,
+} from '../components/Icons'
 import {
   MAX_ARTIFACT_CHARS,
   artifactKindForPath,
@@ -51,6 +60,7 @@ export function Explorer({
   const [newPath, setNewPath] = useState<string | null>(null)
   const [creatingBusy, setCreatingBusy] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [downloading, setDownloading] = useState(false)
   const [savingArtifact, setSavingArtifact] = useState<string | null>(null)
   const [github, setGithub] = useState<Integration | null>(null)
   const uploadInputRef = useRef<HTMLInputElement | null>(null)
@@ -248,6 +258,27 @@ export function Explorer({
     }
   }
 
+  const downloadProjectFiles = async () => {
+    if (downloading) return
+    setDownloading(true)
+    try {
+      const blob = await downloadProject(projectId)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${projectId}.tar.gz`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      notify('Project exported')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Export failed', 'err')
+    } finally {
+      setDownloading(false)
+    }
+  }
+
   const deleteFile = async (path: string) => {
     if (!confirm(`Are you sure you want to delete ${path}?`)) return
     try {
@@ -304,6 +335,19 @@ export function Explorer({
               <div className="row" style={{ gap: 2 }}>
                 <button className="btn btn-ghost btn-sm" onClick={() => void loadTree()} title="Refresh files" aria-label="Refresh files">
                   <RefreshIcon size={13} />
+                </button>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  title={
+                    downloading
+                      ? 'Exporting project…'
+                      : 'Download project as tar.gz'
+                  }
+                  aria-label="Download project"
+                  disabled={downloading}
+                  onClick={() => void downloadProjectFiles()}
+                >
+                  <DownloadIcon size={13} />
                 </button>
                 <button
                   className="btn btn-ghost btn-sm"

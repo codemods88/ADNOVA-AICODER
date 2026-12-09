@@ -82,6 +82,28 @@ export async function uploadProjectFile(
   return data as { path: string }
 }
 
+/** Downloads the whole project as a tar.gz archive. Returns a Blob. */
+export async function downloadProject(projectId: string): Promise<Blob> {
+  if (!csrfToken) await ensureCsrf()
+  const res = await fetch(`/api/projects/${projectId}/export`, {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers: { 'x-adnova-csrf': csrfToken },
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    let data: unknown = null
+    try {
+      data = text ? JSON.parse(text) : null
+    } catch {
+      data = { error: text.slice(0, 300) }
+    }
+    const message = (data as { error?: string })?.error ?? `Export failed with status ${res.status}`
+    throw new ApiError(res.status, message)
+  }
+  return res.blob()
+}
+
 export interface ProjectSecret {
   name: string
   updatedAt: number
