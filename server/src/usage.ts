@@ -697,13 +697,6 @@ export class UsageLedger {
         reason: `Your ${plan.planId} plan does not include the model ${modelId}.`,
       }
     }
-    if (plan.dailyTokenLimit > 0 && this.tokensTodayFor(userId) >= plan.dailyTokenLimit) {
-      return {
-        ok: false,
-        status: 429,
-        reason: `Daily token limit reached for the ${plan.planId} plan (${plan.dailyTokenLimit} tokens); it resets at midnight.`,
-      }
-    }
     return { ok: true }
   }
 

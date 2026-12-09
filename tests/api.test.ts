@@ -500,6 +500,8 @@ describe('plan limits', () => {
       })
       expect(allowed.status).toBe(202)
 
+      // Token limits are no longer enforced — users can always send new messages.
+      // Only dollar budgets block runs. Spending tokens does not block runs.
       db.run("UPDATE plans SET daily_token_limit = 100 WHERE id = 'free'")
       db.run(
         `INSERT INTO usage_events (user_id, model_id, provider_id, prompt_tokens, completion_tokens, cost_usd, at)
@@ -507,12 +509,11 @@ describe('plan limits', () => {
         userId,
         Date.now(),
       )
-      const limited = await client.request(`/api/projects/${projectId}/chat`, {
+      const stillAllowed = await client.request(`/api/projects/${projectId}/chat`, {
         method: 'POST',
         body: { message: 'again', model: 'mock:mock-coder' },
       })
-      expect(limited.status).toBe(429)
-      expect(String(limited.body.error)).toContain('Daily token limit')
+      expect(stillAllowed.status).toBe(202)
 
       // The budget is per account: another user is not affected.
       const other = await new Client().bootstrap()
