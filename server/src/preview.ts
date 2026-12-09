@@ -147,12 +147,45 @@ export class PreviewManager {
       void pump(proc.stdout, (chunk) => this.log(projectId, chunk))
       void pump(proc.stderr, (chunk) => this.log(projectId, chunk))
       let exitedWith: number | null = null
-      void proc.exited.then((code) => {
+      void proc.exited.then(async (code) => {
         exitedWith = code
         const current = this.sessions.get(projectId)
         if (current && current.status === 'running') {
           current.status = code === 0 ? 'stopped' : 'failed'
           if (code !== 0) current.error = `Dev server exited with code ${code}`
+        }
+        // If the dev server exited immediately with an error, fall back to
+        // serving static files if index.html exists.
+        if (code !== null && code !== 0 && current && current.status !== 'running') {
+          const indexPath = join(workspace.root, 'index.html')
+          if (existsSync(indexPath)) {
+            try {
+              await this.stop(projectId)
+              const staticServer = Bun.serve({
+                port,
+                hostname: '127.0.0.1',
+                async fetch(req) {
+                  const url = new URL(req.url)
+                  let path = decodeURIComponent(url.pathname)
+                  if (path.endsWith('/')) path += 'index.html'
+                  const candidate = join(workspace.root, path)
+                  if (!candidate.startsWith(workspace.root)) return new Response('Forbidden', { status: 403 })
+                  if (existsSync(candidate)) {
+                    return new Response(Bun.file(candidate))
+                  }
+                  const index = join(workspace.root, 'index.html')
+                  if (existsSync(index)) return new Response(Bun.file(index))
+                  return new Response('Not found', { status: 404 })
+                },
+              })
+              this.staticServers.set(projectId, staticServer)
+              current.status = 'running'
+              current.error = undefined
+              this.log(projectId, `Static fallback serving ${workspace.root} on 127.0.0.1:${port}`)
+            } catch {
+              // static fallback also failed, leave as failed
+            }
+          }
         }
       })
 
