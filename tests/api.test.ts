@@ -404,6 +404,17 @@ describe('projects, files and git', () => {
     const messages = await client.request(`/api/projects/${projectId}/messages`)
     expect(messages.body.messages.some((m: { role: string }) => m.role === 'user')).toBe(true)
     expect(messages.body.messages.some((m: { role: string }) => m.role === 'assistant')).toBe(true)
+
+    // The finished run is written to the workspace memory so the next run
+    // knows what was done and what still needs doing.
+    const memoryPath = join(dataDir, 'workspaces', projectId, 'AGENT_MEMORY.md')
+    const memoryDeadline = Date.now() + 5_000
+    while (!existsSync(memoryPath) && Date.now() < memoryDeadline) await Bun.sleep(50)
+    const memoryText = await readFile(memoryPath, 'utf8')
+    expect(memoryText).toContain('## Done')
+    expect(memoryText).toContain('## Next')
+    expect(memoryText).toContain('## Run log')
+    expect(memoryText).toContain('success')
   }, 20_000)
 
   test('starts a real preview server and proxies it', async () => {

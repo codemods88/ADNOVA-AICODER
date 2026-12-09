@@ -56,6 +56,8 @@ export interface ToolHost {
   capturePreview?: PreviewCaptureHook
   /** Asks the user a clarifying question and resolves with their answer. */
   askUser?: (request: { callId: string; question: string; options: string[] }) => Promise<string | null>
+  /** Persists durable project memory across runs (server-side only). */
+  remember?: (entry: { done?: string[]; next?: string[]; decisions?: string[] }) => Promise<void>
   /** Root directory of the AD NOVA installation, for self-review and self-edit. */
   adnovaRoot?: string
 }
@@ -262,6 +264,32 @@ const TOOLS: ToolDefinition[] = [
         },
       },
       required: ['question'],
+    },
+  },
+  {
+    name: 'remember',
+    description:
+      'Persist durable project memory across runs. Record completed work, work that still needs doing, and decisions or constraints. This memory is injected into every future run, so keep entries short and specific. Use it before you finish and whenever a plan changes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        done: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Work that is now complete (max 12 items)',
+        },
+        next: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Work that still needs doing (max 12 items)',
+        },
+        decisions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Durable decisions, conventions or constraints (max 12 items)',
+        },
+      },
+      required: [],
     },
   },
   {
@@ -476,6 +504,37 @@ export class ToolRegistry {
           }
         }
         return { ok: true, output: `User answered: ${answer.slice(0, 2000)}` }
+      }
+
+      if (name === 'remember') {
+        const items = (key: string): string[] =>
+          (Array.isArray(args[key]) ? args[key] : [])
+            .filter((value): value is string => typeof value === 'string')
+            .map((value) => value.trim())
+            .filter(Boolean)
+            .slice(0, 12)
+        const done = items('done')
+        const next = items('next')
+        const decisions = items('decisions')
+        if (!done.length && !next.length && !decisions.length) {
+          return { ok: false, output: 'Provide at least one of done, next or decisions.' }
+        }
+        if (!host.remember) {
+          return {
+            ok: false,
+            blocked: true,
+            output: 'Project memory is not available in this run; state the items in your final summary instead.',
+          }
+        }
+        await host.remember({ done, next, decisions })
+        const saved = [
+          done.length ? `${done.length} done` : '',
+          next.length ? `${next.length} next` : '',
+          decisions.length ? `${decisions.length} decision${decisions.length === 1 ? '' : 's'}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ')
+        return { ok: true, output: `Saved to project memory (${saved}).` }
       }
 
       if (name === 'preview') {

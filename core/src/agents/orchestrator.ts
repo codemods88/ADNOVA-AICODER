@@ -54,6 +54,8 @@ export interface RunToolContext {
   saveArtifact?: (artifact: ArtifactDraft) => Promise<SavedArtifact>
   listProjectData?: () => Promise<ProjectDataSummary[]>
   readProjectData?: (name: string) => Promise<ProjectDataRecord>
+  /** Persists durable project memory across runs. */
+  remember?: (entry: { done?: string[]; next?: string[]; decisions?: string[] }) => Promise<void>
   githubToken?: string
   githubApiBase?: string
   capturePreview?: PreviewCaptureHook

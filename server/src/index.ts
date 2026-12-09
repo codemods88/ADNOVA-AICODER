@@ -37,6 +37,7 @@ import { capturePage } from './browser'
 import { ProjectSecrets } from './project-secrets'
 import { PreviewBaselines } from './baselines'
 import { RunReviews } from './review'
+import { WorkspaceMemory } from './memory'
 import { ScreenshotStore } from './screenshots'
 
 /** Above this the capture stays a file/URL instead of going into the prompt. */
@@ -73,6 +74,7 @@ async function main() {
     secrets: projectSecrets,
   })
   const git = new GitService(workspaces)
+  const memories = new WorkspaceMemory((projectId) => workspaces.rootFor(projectId).root)
   const previews = new PreviewManager(workspaces, { secrets: projectSecrets })
   const terminals = new TerminalManager(workspaces, { secrets: projectSecrets })
   const usage = new UsageLedger(db)
@@ -322,6 +324,7 @@ async function main() {
     secrets,
     screenshots,
     reviews,
+    memory: memories,
     terminals,
     usage,
     integrations,
@@ -472,6 +475,15 @@ async function main() {
       readProjectData: async (name) => {
         const entry = readProjectData(db, projectId, name)
         return { ...entry, content: secrets.redact(projectId, entry.content) }
+      },
+      remember: async (entry) => {
+        const clean = (items?: string[]) =>
+          items?.map((item) => secrets.redact(projectId, item)).filter(Boolean)
+        await memories.remember(projectId, {
+          done: clean(entry.done),
+          next: clean(entry.next),
+          decisions: clean(entry.decisions),
+        })
       },
       githubToken: userId ? integrations.githubToken(userId) : undefined,
       githubApiBase: config.githubApiBase,
@@ -630,6 +642,31 @@ async function main() {
           } catch (err) {
             console.error('[adnova] failed to persist agent activity', err)
           }
+        }
+        // Persist durable workspace memory so the next run knows what is done
+        // and what still needs doing.
+        try {
+          const subtasks = run?.subtasks ?? []
+          const done = subtasks
+            .filter((task) => task.status === 'success')
+            .map((task) => `${task.title} (${task.role})`)
+          const pending = subtasks
+            .filter((task) => task.status === 'failed' || task.status === 'cancelled' || task.status === 'pending')
+            .map((task) => `${task.title} (${task.role})`)
+          if (!pending.length && event.status !== 'success') {
+            pending.push(`Retry: ${run?.task ?? 'the last request'}`)
+          }
+          await memories.recordRun(row.project_id, {
+            runId: event.runId,
+            status: event.status,
+            task: run?.task ?? '',
+            summary: event.summary,
+            verified: event.verified === true,
+            done,
+            next: pending,
+          })
+        } catch (err) {
+          console.error('[adnova] failed to update project memory', err)
         }
       }
       setTimeout(() => {

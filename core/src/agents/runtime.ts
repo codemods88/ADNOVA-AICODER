@@ -58,6 +58,8 @@ export interface AgentRunOptions {
   readProjectData?: (name: string) => Promise<ProjectDataRecord>
   githubToken?: string
   githubApiBase?: string
+  /** Persists durable project memory across runs. */
+  remember?: (entry: { done?: string[]; next?: string[]; decisions?: string[] }) => Promise<void>
   /** Preview screenshot and console capture (server wiring). */
   capturePreview?: PreviewCaptureHook
   /** Masks project secret values in tool output before it reaches the model. */
@@ -418,6 +420,7 @@ export class AgentRun {
             githubApiBase: this.options.githubApiBase,
             capturePreview: this.options.capturePreview,
             askUser: this.askUser,
+            remember: this.options.remember,
           })
           const durationMs = Date.now() - started
           if (outcome.denied) this.denied = true

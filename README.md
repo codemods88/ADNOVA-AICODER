@@ -26,6 +26,7 @@ subscription or API spend**.
 | Accounts, sessions, API tokens, roles, admin user management, audit log, rate limiting, CSRF | Working |
 | Project data library: agent-written, uploaded, explorer-saved or chat-attached documents and tables with a viewer, agent list/read access, individual or all-artifacts Markdown download, and delete | Working |
 | Automatic verification: the project's typecheck, test and build checks run after edits, with a Verified/Unverified badge on the run | Working |
+| Workspace memory: a per-project `AGENT_MEMORY.md` records done work, remaining work and decisions, is injected into every run, and is updated automatically from each run's subtasks plus the agent's `remember` tool | Working |
 | Change review and restore: a run's cumulative diff can be kept or reverted per hunk, or the whole run undone from its checkpoint | Working — the checkpoint snapshots text files when the run starts; edits land during the run so verification checks real files, rejected hunks are restored afterwards, and Restore puts every file back to the checkpoint |
 | Project secrets: encrypted per-project values injected into agent commands, the terminal and the preview, redacted from logs and tool output | Working |
 | Schema migrations: forward-only, versioned with `PRAGMA user_version` | Working |
@@ -92,6 +93,17 @@ The CLI uses the same HTTP API and permission model as the web and desktop clien
    they all pass, and the agent panel shows a Verified or Unverified badge for the run.
 6. Risky actions (file deletion, overwrites, `git push`, `rm -rf`, SQL drops, deployments) pause
    the run until you approve them.
+
+## Workspace memory
+
+Every project keeps an `AGENT_MEMORY.md` at its root. It has four sections: **Done** (work that
+must not be repeated), **Next** (work that still needs doing), **Decisions** (durable choices and
+constraints), and a **Run log**. The file is injected into every run and into the manager's plan.
+
+It updates itself: each finished run adds its successful subtasks to Done, its failed, cancelled or
+unstarted subtasks to Next, and one line to the run log. Agents can also call the `remember` tool
+to add items explicitly. Because it lives in the workspace, it is visible in the Explorer, can be
+edited by you, and is included in backups; delete it to reset the project's memory.
 
 ## Safety defaults
 

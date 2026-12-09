@@ -893,6 +893,16 @@ export function createRoutes(app: App): Router {
         now,
       )
     }
+    // Earlier turns in this conversation, so follow-up requests keep their
+    // subject even when no workspace memory has been recorded yet.
+    const history = conversationId
+      ? app.db
+          .all<{ role: string; content: string; created_at: number }>(
+            'SELECT role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 8',
+            conversationId,
+          )
+          .reverse()
+      : []
     app.db.run(
       'INSERT INTO messages (id, conversation_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
       `msg_${randomUUID().slice(0, 12)}`,
@@ -904,11 +914,22 @@ export function createRoutes(app: App): Router {
     app.db.run('UPDATE conversations SET updated_at = ? WHERE id = ?', now, conversationId)
 
     const picked = await pickedPreviewContext(app, project.id, body.pickedElements)
-    const context = await buildProjectContext(
+    const projectContext = await buildProjectContext(
       app,
       project.id,
       [body.context, picked.context, projectDataContext(attachedData)].filter(Boolean).join('\n\n'),
     )
+    const memoryContext = await app.memory.prompt(project.id)
+    const conversationContext = history.length
+      ? [
+          'Earlier messages in this conversation, oldest first:',
+          ...history.map(
+            (entry) =>
+              `${entry.role === 'user' ? 'User' : 'Agent'}: ${entry.content.replace(/\s+/g, ' ').slice(0, 600)}`,
+          ),
+        ].join('\n')
+      : ''
+    const context = [memoryContext, projectContext, conversationContext].filter(Boolean).join('\n\n')
     const workspaceRoot = app.workspaces.rootFor(project.id).root
     const runId = `arun_${randomUUID().slice(0, 12)}`
     // Atomic check-and-reserve: parallel runs cannot claim the same allowance.

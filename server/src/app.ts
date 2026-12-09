@@ -6,6 +6,7 @@ import type { GitService } from './git'
 import type { PreviewManager } from './preview'
 import type { ProjectSecrets } from './project-secrets'
 import type { RunReviews } from './review'
+import type { WorkspaceMemory } from './memory'
 
 export interface PreviewElement {
   selector: string
@@ -32,6 +33,8 @@ export interface App {
   secrets: ProjectSecrets
   screenshots: ScreenshotStore
   reviews: RunReviews
+  /** Persistent per-project AGENT_MEMORY.md, injected into every run. */
+  memory: WorkspaceMemory
   /** Cropped capture and computed styles for an element the user picked. */
   capturePreviewElement?: (
     projectId: string,

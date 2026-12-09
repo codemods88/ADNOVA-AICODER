@@ -42,6 +42,10 @@ First working release of the independent AD NOVA platform.
   subtasks sequentially, with per-path write locks.
 - Tools: `list_files`, `read_file`, `write_file`, `replace_in_file`, `delete_file`, `search`,
   `run_command`, `git`.
+- Workspace memory: each project keeps an `AGENT_MEMORY.md` with Done, Next, Decisions and a run
+  log. It is injected into every run (and the manager's plan), updated from finished subtasks, and
+  writable by the agent through the `remember` tool, so work is not repeated and pending work is
+  not forgotten.
 
 **Security**
 - Argon2id passwords, hashed session tokens, API tokens with prefixes and revocation.
