@@ -1904,6 +1904,63 @@ export function createRoutes(app: App): Router {
     return json({ ok: true, budget: app.usage.budgetFor(ctx.params.id) })
   }))
 
+  // ---------- user account management ----------
+
+  /** Enable or disable a user account. Disabled users cannot sign in or run agents. */
+  router.post('/api/admin/users/:id/toggle-disable', admin(async (ctx) => {
+    const user = app.db.get<{ id: string; disabled: number; email: string }>(
+      'SELECT id, disabled, email FROM users WHERE id = ?',
+      ctx.params.id,
+    )
+    if (!user) throw new HttpError(404, 'User not found')
+    if (ctx.params.id === ctx.user.id) throw new HttpError(400, 'You cannot disable your own account')
+    const disabled = user.disabled === 1 ? 0 : 1
+    app.db.run('UPDATE users SET disabled = ? WHERE id = ?', disabled, ctx.params.id)
+    app.audit(ctx.user.id, 'admin.user_toggle_disable', ctx.params.id, {
+      disabled,
+      email: user.email,
+    }, ctx.ip)
+    return json({ ok: true, disabled, email: user.email })
+  }))
+
+  /** Cancel all running, planning or paused agent runs for a user. */
+  router.post('/api/admin/users/:id/cancel-runs', admin(async (ctx) => {
+    const user = app.db.get<{ id: string; email: string }>(
+      'SELECT id, email FROM users WHERE id = ?',
+      ctx.params.id,
+    )
+    if (!user) throw new HttpError(404, 'User not found')
+    const runs = app.db.all<{ id: string; project_id: string }>(
+      `SELECT id, project_id FROM agent_runs WHERE user_id = ? AND status IN ('planning', 'running', 'paused')`,
+      ctx.params.id,
+    )
+    let cancelled = 0
+    for (const run of runs) {
+      const ok = app.orchestrator.cancel(run.id)
+      if (ok) cancelled += 1
+    }
+    app.audit(ctx.user.id, 'admin.user_cancel_runs', ctx.params.id, {
+      cancelled,
+      email: user.email,
+    }, ctx.ip)
+    return json({ ok: true, cancelled, email: user.email })
+  }))
+
+  /** List all projects owned by a user. */
+  router.get('/api/admin/users/:id/projects', admin(async (ctx) => {
+    const user = app.db.get<{ id: string; email: string }>(
+      'SELECT id, email FROM users WHERE id = ?',
+      ctx.params.id,
+    )
+    if (!user) throw new HttpError(404, 'User not found')
+    const projects = app.db.all<{
+      id: string
+      name: string
+      created_at: number
+    }>('SELECT id, name, created_at FROM projects WHERE owner_id = ? ORDER BY created_at DESC', ctx.params.id)
+    return json({ projects, email: user.email })
+  }))
+
   // ---------- plan management (Package B) ----------
 
   /** Lists all plans with their current limits. Any authenticated user can read. */

@@ -75,6 +75,18 @@ interface CampaignRow {
   clicks: number
 }
 
+interface CampaignRow {
+  id: string
+  name: string
+  advertiser: string
+  slot: string
+  body: string
+  url: string
+  active: number
+  impressions: number
+  clicks: number
+}
+
 interface BudgetAlertRow {
   id: number
   user_id: string
@@ -124,6 +136,7 @@ export function AdminScreen({
   const [audit, setAudit] = useState<AuditRow[]>([])
   const [alerts, setAlerts] = useState<BudgetAlertRow[]>([])
   const [history, setHistory] = useState<{ email: string; events: BudgetHistoryEvent[] } | null>(null)
+  const [viewProjects, setViewProjects] = useState<{ email: string; projects: Array<{ id: string; name: string; created_at: number }> } | null>(null)
   const [tab, setTab] = useState<'overview' | 'users' | 'ads' | 'audit'>('overview')
   const [campaignForm, setCampaignForm] = useState({ name: '', advertiser: '', body: '', url: '', slot: 'sidebar' })
   const [userForm, setUserForm] = useState({ email: '', name: '', password: '', role: 'user' })
@@ -270,6 +283,43 @@ export function AdminScreen({
       notify('Account removed')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not remove the account', 'err')
+    }
+  }
+
+  const toggleDisableUser = async (user: UserRow) => {
+    const willDisable = user.disabled === 0
+    if (!window.confirm(`This will ${willDisable ? 'disable' : 'enable'} the account ${user.email}. They will ${willDisable ? 'not' : 'again'} be able to sign in or run agents.`)) return
+    try {
+      await api(`/api/admin/users/${user.id}/toggle-disable`, { method: 'POST' })
+      await load()
+      notify(`${willDisable ? 'Disabled' : 'Enabled'} account ${user.email}`)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update the account', 'err')
+    }
+  }
+
+  const cancelUserRuns = async (user: UserRow) => {
+    if (!window.confirm(`Cancel all running, planning and paused agent runs for ${user.email}?`)) return
+    try {
+      const data = await api<{ ok: boolean; cancelled: number; email: string }>(
+        `/api/admin/users/${user.id}/cancel-runs`,
+        { method: 'POST' },
+      )
+      await load()
+      notify(`Cancelled ${data.cancelled} run${data.cancelled === 1 ? '' : 's'} for ${user.email}`)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not cancel runs', 'err')
+    }
+  }
+
+  const viewUserProjects = async (user: UserRow) => {
+    try {
+      const data = await api<{ email: string; projects: Array<{ id: string; name: string; created_at: number }> }>(
+        `/api/admin/users/${user.id}/projects`,
+      )
+      setViewProjects(data)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not load projects', 'err')
     }
   }
 
@@ -569,6 +619,28 @@ export function AdminScreen({
                           >
                             Reset
                           </button>
+                          <button
+                            className={`btn btn-sm ${user.disabled === 1 ? 'btn-ghost' : 'btn-danger'}`}
+                            onClick={() => void toggleDisableUser(user)}
+                            disabled={isSelf}
+                            title={user.disabled === 1 ? 'Enable account' : 'Disable account'}
+                          >
+                            {user.disabled === 1 ? 'Enable' : 'Disable'}
+                          </button>
+                          <button
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => void cancelUserRuns(user)}
+                            title="Cancel all running/planning/paused agent runs"
+                          >
+                            Cancel runs
+                          </button>
+                          <button
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => void viewUserProjects(user)}
+                            title="View this user's projects"
+                          >
+                            Projects ({user.project_count})
+                          </button>
                         </div>
                       </td>
                       <td>{user.project_count}</td>
@@ -641,6 +713,34 @@ export function AdminScreen({
                     </li>
                   ))}
                 </ul>
+              )}
+            </section>
+          )}
+          {viewProjects && (
+            <section className="card panel-pad" style={{ marginTop: 16 }}>
+              <div className="row-between" style={{ marginBottom: 10 }}>
+                <h2 style={{ margin: 0, fontSize: 15 }}>Projects — {viewProjects.email}</h2>
+                <button className="btn btn-sm btn-ghost" onClick={() => setViewProjects(null)}>Close</button>
+              </div>
+              {viewProjects.projects.length === 0 ? (
+                <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>No projects yet.</p>
+              ) : (
+                <table className="table">
+                  <thead><tr><th>Name</th><th>Created</th><th /></tr></thead>
+                  <tbody>
+                    {viewProjects.projects.map((project) => (
+                      <tr key={project.id}>
+                        <td className="mono">{project.name}</td>
+                        <td>{new Date(project.created_at).toLocaleString()}</td>
+                        <td>
+                          <button className="btn btn-sm btn-ghost" onClick={() => setViewProjects(null)}>
+                            Close
+                          </button>
+                        </td>
+                      </tr>
+                  ))}
+                  </tbody>
+                </table>
               )}
             </section>
           )}
