@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   MEMORY_FILE,
@@ -56,6 +56,15 @@ export class WorkspaceMemory {
   /** Records the outcome of a finished run, its subtasks and verification. */
   async recordRun(projectId: string, entry: RunMemoryEntry): Promise<void> {
     await this.update(projectId, (memory) => recordRun(memory, entry))
+  }
+
+  /** Clears all project memory entries. */
+  async clear(projectId: string): Promise<void> {
+    try {
+      await rm(this.pathFor(projectId))
+    } catch {
+      /* file may not exist */
+    }
   }
 
   private async update(

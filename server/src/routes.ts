@@ -1589,6 +1589,15 @@ export function createRoutes(app: App): Router {
     return json({ ok: true })
   }))
 
+  router.delete('/api/projects/:id/memory', mutating(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id, 'write')
+    assertSecretOwner(ctx.user, project)
+    await app.memory.clear(project.id)
+    app.activity(project.id, ctx.user.id, 'memory.cleared', 'project memory reset')
+    app.audit(ctx.user.id, 'project.memory_cleared', project.id, {}, ctx.ip)
+    return json({ ok: true })
+  }))
+
   // ---------- usage ----------
   router.get('/api/usage', auth(async (ctx) => {
     return json({
