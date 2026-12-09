@@ -12,6 +12,63 @@ export interface Workspace {
 const TEMPLATES: Record<string, Record<string, string>> = {
   empty: {
     'README.md': '# New AD NOVA project\n\nDescribe what you want to build and let the agent implement it.\n',
+    'package.json': JSON.stringify(
+      {
+        name: 'adnova-project',
+        type: 'module',
+        version: '0.1.0',
+        private: true,
+        scripts: { start: 'bun server.js', dev: 'bun server.js' },
+      },
+      null,
+      2,
+    ),
+    'server.js': [
+      "import { createServer } from 'node:http'",
+      "import { readFileSync } from 'node:fs'",
+      "import { join } from 'node:path'",
+      '',
+      'const port = Number(process.env.PORT ?? 3000)',
+      'const root = process.cwd()',
+      '',
+      'const html = (body) =>',
+      "  `<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>AD NOVA</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#0b1020;color:#e7ecff;display:grid;place-items:center;min-height:100vh}main{text-align:center;padding:2rem}h1{font-size:2rem;margin-bottom:0.5rem}p{opacity:0.8}</style></head><body><main>" +
+      '${body}' +
+      '</main></body></html>`',
+      '',
+      'createServer((req, res) => {',
+      "  const url = new URL(req.url ?? '/', 'http://localhost')",
+      "  res.setHeader('content-type', 'application/json')",
+      "  res.setHeader('access-control-allow-origin', '*')",
+      "  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')",
+      "  res.setHeader('access-control-allow-headers', 'content-type')",
+      '',
+      "  if (req.method === 'OPTIONS') {",
+      '    res.writeHead(204)',
+      '    res.end()',
+      '    return',
+      '  }',
+      '',
+      "  if (url.pathname === '/api/health') {",
+      "    res.writeHead(200)",
+      "    res.end(JSON.stringify({ ok: true, service: 'adnova-project', time: new Date().toISOString() }))",
+      '    return',
+      '  }',
+      '',
+      "  if (url.pathname === '/' || url.pathname === '/index.html') {",
+      "    res.setHeader('content-type', 'text/html')",
+      '    res.writeHead(200)',
+      "    res.end(html('<h1>It works.</h1><p>Your AD NOVA project is running. Edit server.js to build your API.</p>'))",
+      '    return',
+      '  }',
+      '',
+      '  res.writeHead(404)',
+      "  res.end(JSON.stringify({ ok: false, error: 'not found' }))",
+      '}).listen(port, \'0.0.0.0\', () => {',
+      '  console.log(`AD NOVA project server listening on http://0.0.0.0:${port}`)',
+      '})',
+      '',
+    ].join('\n'),
   },
   'static-site': {
     'index.html': `<!doctype html>
@@ -30,17 +87,48 @@ const TEMPLATES: Record<string, Record<string, string>> = {
         name: 'adnova-app',
         private: true,
         type: 'module',
-        scripts: { dev: 'vite --host 0.0.0.0', build: 'vite build' },
+        scripts: { dev: 'vite --host 0.0.0.0', build: 'vite build', preview: 'vite preview' },
         dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' },
         devDependencies: { vite: '^5.4.0', '@vitejs/plugin-react': '^4.3.0' },
       },
       null,
       2,
     ),
-    'index.html': '<div id="root"></div><script type="module" src="/src/main.jsx"></script>\n',
+    'index.html': `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AD NOVA React App</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
+`,
     'src/main.jsx': `import React from 'react'
 import { createRoot } from 'react-dom/client'
-createRoot(document.getElementById('root')).render(<h1>Hello from AD NOVA</h1>)
+import './index.css'
+
+createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
+    <h1>Hello from AD NOVA</h1>
+    <p>Edit src/main.jsx to begin building your React app.</p>
+  </React.StrictMode>,
+)
+`,
+    'src/index.css': `body {
+  font-family: system-ui, sans-serif;
+  margin: 0;
+  background: #0b1020;
+  color: #e7ecff;
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+}
+h1 { font-size: 2rem; }
+p { opacity: 0.8; }
 `,
   },
   'node-api': {
@@ -48,17 +136,47 @@ createRoot(document.getElementById('root')).render(<h1>Hello from AD NOVA</h1>)
       {
         name: 'adnova-api',
         type: 'module',
-        scripts: { dev: 'node server.js', start: 'node server.js' },
+        version: '0.1.0',
+        private: true,
+        scripts: { dev: 'bun server.js', start: 'bun server.js' },
       },
       null,
       2,
     ),
     'server.js': `import { createServer } from 'node:http'
+
 const port = Number(process.env.PORT ?? 3000)
+
 createServer((req, res) => {
-  res.writeHead(200, { 'content-type': 'application/json' })
-  res.end(JSON.stringify({ ok: true, path: req.url }))
-}).listen(port, '127.0.0.1', () => console.log('listening on ' + port))
+  const url = new URL(req.url ?? '/', 'http://localhost')
+  res.setHeader('content-type', 'application/json')
+  res.setHeader('access-control-allow-origin', '*')
+  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
+  res.setHeader('access-control-allow-headers', 'content-type')
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204)
+    res.end()
+    return
+  }
+
+  if (url.pathname === '/api/health') {
+    res.writeHead(200)
+    res.end(JSON.stringify({ ok: true, service: 'adnova-api', time: new Date().toISOString() }))
+    return
+  }
+
+  if (url.pathname === '/') {
+    res.writeHead(200)
+    res.end(JSON.stringify({ ok: true, service: 'adnova-api', endpoints: ['/api/health'] }))
+    return
+  }
+
+  res.writeHead(404)
+  res.end(JSON.stringify({ ok: false, error: 'not found' }))
+}).listen(port, '0.0.0.0', () => {
+  console.log(\`AD NOVA API server listening on http://0.0.0.0:\${port}\`)
+})
 `,
   },
 }
