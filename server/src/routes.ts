@@ -502,7 +502,7 @@ export function createRoutes(app: App): Router {
     const info = await stat(target).catch(() => null)
     if (!info) throw new HttpError(404, 'Path not found')
     const entries = info.isDirectory()
-      ? await listTree(target, root, depth, new Set(['node_modules', '.git', 'dist', '.next', '.adnova', 'bun.lock', 'bun.lockb', '.env', '.env.local', 'AGENT_MEMORY.md']))
+      ? await listTree(target, root, depth, new Set(['node_modules', '.git', 'dist', '.next', '.adnova', '.adnova-template', 'bun.lock', 'bun.lockb', '.env', '.env.local', 'AGENT_MEMORY.md']))
       : [{ path, type: 'file', size: info.size }]
     return json({ path, entries })
   }))
