@@ -677,33 +677,66 @@ export function ChatPanel({
               {attaching ? 'Adding data…' : `${draft.length}/50000`}
             </span>
           </div>
-          <button
-            className={`btn ${busy ? 'btn-danger' : 'btn-primary'} btn-sm`}
-            type="button"
-            disabled={attaching || (!draft.trim() && !attachments.length && !busy)}
-            onClick={(event) => {
-              if (busy) {
-                void onCancel()
-              } else {
-                void submit(event as React.FormEvent)
-              }
-            }}
-          >
+          <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+            {onAttachFiles && (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Attach project data (Markdown, text or CSV)"
+                  aria-label="Attach project data"
+                  disabled={attaching || busy}
+                  onClick={() => attachInputRef.current?.click()}
+                >
+                  <UploadIcon size={14} />
+                </button>
+                <input
+                  ref={attachInputRef}
+                  type="file"
+                  multiple
+                  accept=".md,.markdown,.txt,.csv,.tsv,.json,.yaml,.yml,.log"
+                  style={{ display: 'none' }}
+                  aria-label="Choose project data files"
+                  onChange={(event) => void attachFiles(event)}
+                />
+              </>
+            )}
+            <span className="dim" style={{ fontSize: 11 }}>
+              {attaching ? 'Adding data…' : `${draft.length}/50000`}
+            </span>
             {busy ? (
               <>
-                <StopIcon size={13} />
-                <span style={{ marginLeft: 4, fontSize: 11 }}>Stop</span>
+                <button
+                  className="btn btn-primary btn-sm"
+                  disabled={attaching || (!draft.trim() && !attachments.length)}
+                  onClick={(event) => void submit(event as React.FormEvent)}
+                >
+                  <PlayIcon size={13} />
+                  <span style={{ marginLeft: 4, fontSize: 11 }}>Send</span>
+                </button>
+                <button
+                  className="btn btn-danger btn-sm"
+                  onClick={() => void onCancel()}
+                >
+                  <StopIcon size={13} />
+                  <span style={{ marginLeft: 4, fontSize: 11 }}>Stop</span>
+                </button>
               </>
             ) : (
-              <>
+              <button
+                className={`btn btn-primary btn-sm`}
+                type="button"
+                disabled={attaching || (!draft.trim() && !attachments.length)}
+                onClick={(event) => void submit(event as React.FormEvent)}
+              >
                 <PlayIcon size={13} />
                 <span style={{ marginLeft: 4, fontSize: 11 }}>Send</span>
-              </>
+              </button>
             )}
             {queuedCount && queuedCount > 0 && (
               <span className="queued-badge">{queuedCount} queued</span>
             )}
-          </button>
+          </div>
         </div>
       </form>
     </div>
