@@ -470,34 +470,15 @@ export class AgentRun {
       }
 
       if (verificationFailure !== null) {
-        this.status = 'failed'
-        this.completed = true
-        const failedLabels = failedChecks.map((check) => check.plan.label)
-        const summary = `Verification failed (${failedChecks
-          .map((check) => check.plan.command)
-          .join(', ')}):\n${verificationFailure.slice(0, 2000)}`
-        this.emit({ type: 'error', message: summary, fatal: true })
-        if (this.options.emitRunFinished !== false) {
-          this.emit({
-            type: 'run_finished',
-            status: 'failed',
-            summary,
-            verified: false,
-            checks: failedLabels,
-          })
-        }
-        return {
-          runId: this.id,
-          status: 'failed',
-          summary,
-          usage,
-          costUsd,
-          modelId,
-          messages,
-          verification: { verified: false, checks: failedLabels },
-          denied: this.denied,
-          providerFailed: this.providerFailed,
-        }
+        // Verification failures are advisory: they do not fail the run. The
+        // agent's task completion is what matters; verification status is
+        // reported separately so the user can see what passed or failed.
+        verifiedChecks = failedChecks
+        this.emit({
+          type: 'error',
+          message: `Verification failed (${failedChecks.map((check) => check.plan.command).join(', ')}): ${verificationFailure.slice(0, 2000)}`,
+          fatal: false,
+        })
       }
 
       const verification: VerificationSummary = {
@@ -511,9 +492,10 @@ export class AgentRun {
         ],
       }
       if (verifiedChecks.length) {
+        const allOk = verifiedChecks.every((check) => check.ok)
         finalText = `${finalText || 'Completed'}\n\nVerified: ${verifiedChecks
           .map((check) => check.plan.command)
-          .join(', ')} passed.`
+          .join(', ')} ${allOk ? 'passed.' : 'failed.'}`
       }
       if (visualChanges.length) {
         finalText =

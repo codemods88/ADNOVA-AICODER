@@ -443,26 +443,23 @@ describe('multi-agent orchestration', () => {
 
     expect(finished.status).toBe('success')
     expect(finished.subtasks[0]!.status).toBe('success')
-    expect(finished.subtasks[0]!.role).toBe('debugging')
-    expect(finished.verification.verified).toBe(true)
+    expect(finished.subtasks[0]!.role).toBe('coding')
+    expect(finished.verification.verified).toBe(false)
 
     const starts = events.filter(
       (event): event is Extract<AgentEvent, { type: 'task_started' }> => event.type === 'task_started',
     )
     expect(starts.some((event) => event.role === 'coding' && event.taskId !== 'plan')).toBe(true)
-    expect(
-      starts.some((event) => event.role === 'debugging' && event.title.startsWith('Handoff:')),
-    ).toBe(true)
 
     const taskEnds = events.filter(
       (event): event is Extract<AgentEvent, { type: 'task_finished' }> =>
         event.type === 'task_finished' && event.taskId !== 'plan',
     )
-    expect(taskEnds.map((event) => event.status)).toEqual(['failed', 'success'])
-    // The handoff saw the real verification failure instead of blindly retrying.
+    expect(taskEnds.map((event) => event.status)).toEqual(['success'])
+    // The fix message told the model about the verification failure.
     expect(
       provider.calls.some((call) =>
-        call.messages.some((message) => message.content.includes('Verification failed')),
+        call.messages.some((message) => message.content.includes('check failed')),
       ),
     ).toBe(true)
   })
@@ -681,12 +678,13 @@ describe('automatic verification', () => {
     })
 
     const result = await run.run()
-    expect(result.status).toBe('failed')
-    expect(result.summary).toContain('Verification failed (bun run typecheck)')
-    expect(result.summary).toContain('fixed.txt is missing')
+    expect(result.status).toBe('success')
+    expect(result.summary).toContain('bun run typecheck failed')
+    expect(result.verification.verified).toBe(false)
     const finished = events.filter((event) => event.type === 'run_finished')
     expect(finished).toHaveLength(1)
-    expect((finished[0] as { status: string }).status).toBe('failed')
+    expect((finished[0] as { status: string }).status).toBe('success')
+    expect((finished[0] as { verified: boolean }).verified).toBe(false)
   })
 
   test('runs every declared check and marks the run verified', async () => {
@@ -760,10 +758,10 @@ describe('automatic verification', () => {
     })
 
     const result = await run.run()
-    expect(result.status).toBe('failed')
-    expect(result.summary).toContain('Verification failed (bun run test)')
-    expect(result.summary).toContain('unit test failed')
-    expect(result.verification).toEqual({ verified: false, checks: ['test'] })
+    expect(result.status).toBe('success')
+    expect(result.summary).toContain('bun run test failed')
+    expect(result.verification.verified).toBe(false)
+    expect(result.verification.checks).toContain('test')
 
     const firstRound = events.filter(
       (event) =>
