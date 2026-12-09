@@ -791,7 +791,7 @@ export function createRoutes(app: App): Router {
     }>()
     const message = String(body.message ?? '').trim()
     if (!message) throw new HttpError(400, 'message is required')
-    if (message.length > 8000) throw new HttpError(413, 'Message is limited to 8000 characters')
+    if (message.length > 50000) throw new HttpError(413, 'Message is limited to 50000 characters')
 
     const artifactIds = Array.isArray(body.artifactIds)
       ? [...new Set(body.artifactIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]

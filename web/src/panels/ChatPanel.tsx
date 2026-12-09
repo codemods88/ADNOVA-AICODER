@@ -637,7 +637,7 @@ export function ChatPanel({
               </>
             )}
             <span className="dim" style={{ fontSize: 11 }}>
-              {attaching ? 'Adding data…' : `${draft.length}/8000`}
+              {attaching ? 'Adding data…' : `${draft.length}/50000`}
             </span>
           </div>
           <button
