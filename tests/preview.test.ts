@@ -406,8 +406,9 @@ createServer((req, res) => {
     const elapsed = Date.now() - startedAt
     expect(started.status).toBe(502)
     expect(started.body.preview.status).toBe('failed')
-    expect(String(started.body.preview.error)).toContain('exited')
-    // A crashed script must fail fast, not wait out the 45 s readiness timeout.
+    // The error names the exact missing file so the agent can fix the project.
+    expect(String(started.body.preview.error)).toContain('missing.js')
+    // A broken script must fail fast, not wait out the 45 s readiness timeout.
     expect(elapsed).toBeLessThan(15_000)
   }, 60_000)
 

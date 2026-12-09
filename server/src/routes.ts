@@ -788,6 +788,8 @@ export function createRoutes(app: App): Router {
       maxSteps?: unknown
       /** Per-run hard timeout in ms; 0 means default 10 minutes. */
       maxDurationMs?: unknown
+      /** Approve every tool call in this run without asking. */
+      autoApprove?: unknown
     }>()
     const message = String(body.message ?? '').trim()
     if (!message) throw new HttpError(400, 'message is required')
@@ -871,6 +873,7 @@ export function createRoutes(app: App): Router {
     if (body.maxDurationMs !== undefined && (!Number.isFinite(maxDurationMs) || maxDurationMs < 1000)) {
       throw new HttpError(400, 'maxDurationMs must be at least 1000')
     }
+    const autoApprove = body.autoApprove === undefined ? undefined : Boolean(body.autoApprove)
     let conversationId = body.conversationId
     if (conversationId) {
       const row = app.db.get<{ id: string }>(
@@ -992,6 +995,7 @@ export function createRoutes(app: App): Router {
         maxTokens,
         maxSteps,
         maxDurationMs,
+        autoApprove,
       })
       app.activity(project.id, ctx.user.id, 'agent.started', message.slice(0, 120))
       return json({ runId: run.id, conversationId }, { status: 202 })

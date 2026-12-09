@@ -124,7 +124,7 @@ export class PreviewManager {
 
       if (!command.argv) {
         state.status = 'failed'
-        state.error = 'No package.json dev/start script and no index.html to serve.'
+        state.error = command.error ?? 'No package.json dev/start script and no index.html to serve.'
         return state
       }
 
@@ -554,15 +554,48 @@ function resolveManager(manager: string): string {
   return manager
 }
 
+/**
+ * Detects whether a package.json script references entry files that do not
+ * exist in the workspace. Agents sometimes write a dev script before creating
+ * the files it references; spawning such a script always exits with code 1.
+ */
+function scriptReferencesMissingFiles(script: string, root: string): { missing: string[] } | null {
+  const FILE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|html?|css|json)$/i
+  const missing: string[] = []
+  // Split on shell operators and whitespace, then keep only path-like tokens.
+  for (const raw of script.split(/(?:&&|\|\||&|\||;|\s)+/)) {
+    const token = raw.trim().replace(/^["']|["']$/g, '')
+    if (!token || token.startsWith('-') || token.startsWith('$') || token.includes('*')) continue
+    if (!FILE_EXT.test(token)) continue
+    if (token.includes(':') || /^https?:/.test(token)) continue
+    if (!existsSync(join(root, token))) missing.push(token)
+  }
+  return missing.length ? { missing } : null
+}
+
 async function detectCommand(
   root: string,
-): Promise<{ kind: 'static' | 'script' | 'none'; description: string; argv?: string[] }> {
+): Promise<{ kind: 'static' | 'script' | 'none'; description: string; argv?: string[]; error?: string }> {
   const pkgPath = join(root, 'package.json')
   if (existsSync(pkgPath)) {
     try {
       const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
       const script = pkg.scripts?.dev ? 'dev' : pkg.scripts?.start ? 'start' : null
       if (script) {
+        const command = String(pkg.scripts[script])
+        const broken = scriptReferencesMissingFiles(command, root)
+        if (broken) {
+          // The script cannot possibly start; failing fast with the exact
+          // missing paths beats spawning a doomed process (and beats silently
+          // serving the template page instead of the real app).
+          return {
+            kind: 'none',
+            description: `dev script references missing files`,
+            error:
+              `The package.json "${script}" script references files that do not exist in the workspace: ` +
+              `${broken.missing.join(', ')}. Create these files or fix the script, then restart the preview.`,
+          }
+        }
         const manager = existsSync(join(root, 'bun.lock')) || existsSync(join(root, 'bun.lockb'))
           ? 'bun'
           : existsSync(join(root, 'pnpm-lock.yaml'))

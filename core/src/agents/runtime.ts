@@ -38,7 +38,7 @@ export interface AgentRunOptions {
   images?: ChatImage[]
   tools?: ToolDefinition[]
   registry?: ToolRegistry
-  /** Auto-deny approvals (used by non-interactive CLI runs). */
+  /** Automatically approve every tool call without asking the user. */
   autoApprove?: boolean
   taskId?: string
   /** Publish events under this run id (used by the orchestrator). */

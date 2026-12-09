@@ -137,6 +137,8 @@ export function ChatPanel({
   usage,
   busy,
   queuedCount,
+  autoApprove,
+  onAutoApproveChange,
   onSend,
   onClearQueue,
   onAttachFiles,
@@ -164,6 +166,9 @@ export function ChatPanel({
   busy: boolean
   /** Number of messages queued while the agent is busy. */
   queuedCount?: number
+  /** Approve every tool call in new runs without asking. */
+  autoApprove?: boolean
+  onAutoApproveChange?: (value: boolean) => void
   onSend: (text: string, attachments?: ProjectDataAttachment[]) => Promise<void> | void
   onClearQueue?: () => void
   onAttachFiles?: (files: File[]) => Promise<ProjectDataAttachment[]>
@@ -376,6 +381,21 @@ export function ChatPanel({
             })}
           </select>
         </div>
+        {onAutoApproveChange && (
+          <label
+            className="row"
+            style={{ gap: 6, fontSize: 11.5, cursor: 'pointer', userSelect: 'none' }}
+            title="When enabled, every tool call (commands, file writes) in new runs is approved automatically without asking you."
+          >
+            <input
+              type="checkbox"
+              checked={autoApprove ?? false}
+              onChange={(event) => onAutoApproveChange(event.target.checked)}
+              style={{ margin: 0 }}
+            />
+            <span>Auto-approve tool calls</span>
+          </label>
+        )}
         {activeModel && (
           <p className="hint" style={{ margin: 0, fontSize: 11 }}>
             {activeModel.local

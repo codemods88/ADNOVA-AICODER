@@ -165,6 +165,8 @@ export function WorkspaceScreen({
   /** Messages queued while the agent is busy, sent in order after each run finishes. */
   const [messageQueue, setMessageQueue] = useState<{ text: string; attachments: ProjectDataAttachment[] }[]>([])
   const isProcessingQueueRef = useRef(false)
+  /** Approve every tool call in new runs without asking. */
+  const [autoApprove, setAutoApprove] = useState(false)
 
   const activeFile = files.find((file) => file.path === activePath) ?? null
   const dirtyPaths = files.filter((file) => file.content !== file.savedContent).map((file) => file.path)
@@ -486,6 +488,7 @@ export function WorkspaceScreen({
             screenshotUrl: element.screenshotUrl,
           })),
           artifactIds: attachments.map((item) => item.id),
+          autoApprove,
         },
       })
       setPickedElements([])
@@ -878,6 +881,8 @@ export function WorkspaceScreen({
           usage={usage}
           busy={status === 'planning' || status === 'running'}
           queuedCount={messageQueue.length}
+          autoApprove={autoApprove}
+          onAutoApproveChange={setAutoApprove}
           onSend={(text, attachments) => send(text, true, attachments)}
           onClearQueue={() => {
             setMessageQueue([])

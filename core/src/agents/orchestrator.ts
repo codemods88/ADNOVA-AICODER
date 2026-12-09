@@ -62,6 +62,8 @@ export interface RunToolContext {
   redact?: (text: string) => string
   /** Root directory of the AD NOVA installation for self-improvement tools. */
   adnovaRoot?: string
+  /** Automatically approve all tool calls without asking for confirmation. */
+  autoApprove?: boolean
 }
 
 export interface OrchestratorOptions {
@@ -259,6 +261,8 @@ export class AgentOrchestrator {
     maxSteps?: number
     /** Per-run hard timeout in ms; 0 means default 10 minutes. */
     maxDurationMs?: number
+    /** Approve every tool call in this run without asking. */
+    autoApprove?: boolean
   }): OrchestratorRun {
     const run: OrchestratorRun = {
       id: options.runId ?? `arun_${randomUUID().slice(0, 12)}`,
@@ -291,6 +295,7 @@ export class AgentOrchestrator {
       maxTokens?: number
       maxSteps?: number
       maxDurationMs?: number
+      autoApprove?: boolean
     },
   ): Promise<void> {
     const signal = options.signal
@@ -353,7 +358,7 @@ export class AgentOrchestrator {
           runner: this.runnerFor(run.projectId),
           bus: this.bus,
           signal,
-          autoApprove: this.options.autoApprove,
+          autoApprove: options.autoApprove ?? this.options.autoApprove,
           taskId: subtask.id,
           userId: options.userId,
           runId: `${run.id}:${subtask.id}${suffix}`,
