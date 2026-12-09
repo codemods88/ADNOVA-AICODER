@@ -1,6 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ModelInfo } from '../api'
-import { AlertIcon, ArtifactIcon, CheckIcon, CloseIcon, PlayIcon, StopIcon, UploadIcon } from '../components/Icons'
+import {
+  AgentsIcon,
+  AlertIcon,
+  ArtifactIcon,
+  CheckIcon,
+  ChevronIcon,
+  CloseIcon,
+  CodeIcon,
+  EyeIcon,
+  FilesIcon,
+  GitIcon,
+  PlayIcon,
+  SearchIcon,
+  StopIcon,
+  TerminalIcon,
+  UploadIcon,
+} from '../components/Icons'
 
 export interface ProjectDataAttachment {
   id: string
@@ -18,11 +34,65 @@ export interface ChatMessageView {
   source?: 'prompt' | 'picker'
 }
 
+export type ActivityIcon =
+  | 'command'
+  | 'edit'
+  | 'write'
+  | 'read'
+  | 'search'
+  | 'git'
+  | 'preview'
+  | 'task'
+  | 'think'
+  | 'info'
+  | 'error'
+
 export interface ActivityView {
   id: string
   at: number
   kind: 'tool' | 'info' | 'error'
   text: string
+  /** Human-friendly action name, e.g. "Running command". */
+  label?: string
+  /** Secondary line: the command, path or query being worked on. */
+  detail?: string
+  /** First line of a tool's output, shown under the action once it finishes. */
+  result?: string
+  /** Glyph shown in the compact activity list. */
+  icon?: ActivityIcon
+  /** Live state of a tool call so the row can show a spinner, a check or a failure. */
+  status?: 'running' | 'done' | 'failed'
+  /** Links a result event back to the activity row that started the call. */
+  callId?: string
+  /** Round-trip time for a tool call, in milliseconds. */
+  durationMs?: number
+}
+
+function ActivityGlyph({ icon }: { icon?: ActivityIcon }) {
+  switch (icon) {
+    case 'command':
+      return <TerminalIcon size={12} />
+    case 'edit':
+      return <CodeIcon size={12} />
+    case 'write':
+      return <FilesIcon size={12} />
+    case 'read':
+      return <EyeIcon size={12} />
+    case 'search':
+      return <SearchIcon size={12} />
+    case 'git':
+      return <GitIcon size={12} />
+    case 'preview':
+      return <PlayIcon size={12} />
+    case 'task':
+      return <AgentsIcon size={12} />
+    case 'error':
+      return <AlertIcon size={12} />
+    case 'think':
+      return <span aria-hidden="true">✦</span>
+    default:
+      return <span className="live-dot" aria-hidden="true" />
+  }
 }
 
 export interface QuestionView {
@@ -106,13 +176,45 @@ export function ChatPanel({
   const [tab, setTab] = useState<'chat' | 'activity'>('chat')
   const [attachments, setAttachments] = useState<ProjectDataAttachment[]>([])
   const [attaching, setAttaching] = useState(false)
+  const [activityOpen, setActivityOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const activityScrollRef = useRef<HTMLDivElement | null>(null)
   const attachInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     const node = scrollRef.current
     if (node) node.scrollTop = node.scrollHeight
   }, [messages, streaming, activity.length])
+
+  // Keep the expanded trail pinned to the newest action.
+  useEffect(() => {
+    const node = activityScrollRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [activity.length, activityOpen])
+
+  const working = status === 'running' || status === 'planning'
+  const runningActivity = [...activity].reverse().find((item) => item.status === 'running')
+  const activeTask = [...tasks].reverse().find((task) => task.status === 'running')
+  const headline = working
+    ? (runningActivity?.label ?? (streaming.trim() ? 'Writing response' : 'Thinking'))
+    : status === 'paused'
+      ? 'Paused'
+      : status === 'success'
+        ? 'Run completed'
+        : status === 'failed'
+          ? 'Run failed'
+          : status === 'cancelled'
+            ? 'Run cancelled'
+            : (activity[activity.length - 1]?.label ?? 'Idle')
+  const headlineDetail = working
+    ? (runningActivity?.detail ??
+      (streaming.trim() ? '' : (activeTask?.title ?? 'Planning the next step')))
+    : status === 'paused'
+      ? 'Resume or send a message to continue'
+      : status === 'failed' || status === 'cancelled'
+        ? (activity[activity.length - 1]?.detail ?? '')
+        : (activity[activity.length - 1]?.detail ?? '')
+  const showActivityBar = tab === 'chat' && (working || status === 'paused' || activity.length > 0)
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -410,11 +512,67 @@ export function ChatPanel({
               <div key={item.id} className="activity-item">
                 <span className="time">{new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
                 <div className="body" style={{ color: item.kind === 'error' ? 'var(--err)' : item.kind === 'tool' ? 'var(--text)' : 'var(--text-dim)' }}>
-                  {item.text}
+                  <span className="activity-glyph" aria-hidden="true"><ActivityGlyph icon={item.icon} /></span>
+                  <strong>{item.label ?? item.text}</strong>
+                  {item.detail && <> <code>{item.detail}</code></>}
+                  {item.status === 'running' && <span className="live-dot" aria-hidden="true" />}
+                  {item.result && <span className="dim"> — {item.result}</span>}
                 </div>
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {showActivityBar && (
+        <div className={`live-activity ${activityOpen ? 'open' : ''}`}>
+          <button
+            type="button"
+            className="live-activity-head"
+            onClick={() => setActivityOpen((value) => !value)}
+            aria-expanded={activityOpen}
+            title={activityOpen ? 'Hide what the agent is doing' : 'Show what the agent is doing'}
+          >
+            <span
+              className={`live-spinner ${working ? 'spin' : status}`}
+              aria-hidden="true"
+            />
+            <span className="live-activity-title">{headline}</span>
+            {headlineDetail && <span className="live-activity-detail">{headlineDetail}</span>}
+            <span className="live-activity-meta">
+              {activity.length ? `${activity.length} step${activity.length === 1 ? '' : 's'}` : 'starting'}
+            </span>
+            <ChevronIcon size={12} className="live-chevron" />
+          </button>
+          {activityOpen && (
+            <div className="live-activity-body" ref={activityScrollRef}>
+              {activity.length === 0 ? (
+                <p className="dim" style={{ margin: '6px 0', fontSize: 11.5 }}>
+                  The agent has not run any tools yet.
+                </p>
+              ) : (
+                activity.map((item) => (
+                  <div key={item.id} className={`live-step ${item.status ?? item.kind}`}>
+                    <span className="live-step-icon" aria-hidden="true">
+                      <ActivityGlyph icon={item.icon} />
+                    </span>
+                    <div className="live-step-main">
+                      <div className="live-step-row">
+                        <span className="live-step-label">{item.label ?? item.text}</span>
+                        {item.detail && <span className="live-step-detail">{item.detail}</span>}
+                      </div>
+                      {item.result && <div className="live-step-result">{item.result}</div>}
+                    </div>
+                    <span className="live-step-time">
+                      {item.status === 'running'
+                        ? '…'
+                        : new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       )}
 

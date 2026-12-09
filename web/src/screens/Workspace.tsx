@@ -40,6 +40,73 @@ interface OpenFile {
 type CenterTab = 'editor' | 'preview'
 type BottomTab = 'terminal' | 'output' | 'problems' | 'artifacts' | 'secrets'
 
+function firstLine(text: string, max = 200): string {
+  const line = text.replace(/\r/g, '').split('\n').find((entry) => entry.trim()) ?? ''
+  const trimmed = line.trim()
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed
+}
+
+interface ActivityDescriptor {
+  label: string
+  detail?: string
+  icon: ActivityView['icon']
+}
+
+/** Turns raw tool calls into the short verbs the activity trail shows. */
+function describeTool(name: string, args: Record<string, unknown>): ActivityDescriptor {
+  const str = (key: string) => (typeof args[key] === 'string' ? String(args[key]) : '')
+  const command = str('command')
+  const path = str('path')
+  switch (name) {
+    case 'run_command':
+      return { label: 'Running command', detail: command, icon: 'command' }
+    case 'verify_project':
+      return { label: 'Running project checks', detail: command, icon: 'command' }
+    case 'read_file':
+      return { label: 'Reading file', detail: path, icon: 'read' }
+    case 'list_files':
+      return { label: 'Listing files', detail: path || '.', icon: 'read' }
+    case 'write_file':
+      return { label: 'Writing file', detail: path, icon: 'write' }
+    case 'replace_in_file':
+      return { label: 'Editing file', detail: path, icon: 'edit' }
+    case 'apply_patch':
+      return { label: 'Applying patch', detail: path, icon: 'edit' }
+    case 'delete_file':
+      return { label: 'Deleting file', detail: path, icon: 'edit' }
+    case 'move_file':
+      return {
+        label: 'Moving file',
+        detail: [str('from'), str('to')].filter(Boolean).join(' → '),
+        icon: 'edit',
+      }
+    case 'create_directory':
+      return { label: 'Creating folder', detail: path, icon: 'edit' }
+    case 'search':
+      return { label: 'Searching code', detail: str('query') || str('pattern'), icon: 'search' }
+    case 'git':
+      return { label: 'Running git', detail: `${str('action')} ${str('args')}`.trim(), icon: 'git' }
+    case 'preview':
+      return { label: 'Testing the preview', detail: str('action'), icon: 'preview' }
+    case 'ask_user':
+      return { label: 'Asking you a question', detail: str('question'), icon: 'info' }
+    case 'create_artifact':
+      return { label: 'Creating artifact', detail: str('title') || path, icon: 'write' }
+    case 'self_review':
+      return { label: 'Reviewing its own changes', icon: 'search' }
+    case 'self_test':
+      return { label: 'Testing itself', icon: 'command' }
+    case 'self_edit':
+      return { label: 'Editing itself', icon: 'edit' }
+    default:
+      return {
+        label: name.replace(/_/g, ' ').replace(/^\w/, (character) => character.toUpperCase()),
+        detail: command || path || undefined,
+        icon: 'info',
+      }
+  }
+}
+
 export function WorkspaceScreen({
   me,
   project,
@@ -138,21 +205,67 @@ export function WorkspaceScreen({
 
   useEffect(() => () => streamCloseRef.current?.(), [])
 
-  const addActivity = useCallback((kind: ActivityView['kind'], text: string) => {
-    setActivity((current) => [
-      ...current.slice(-300),
-      { id: `${Date.now()}-${Math.random()}`, at: Date.now(), kind, text },
-    ])
-  }, [])
+  const addActivity = useCallback(
+    (entry: {
+      kind: ActivityView['kind']
+      label?: string
+      detail?: string
+      icon?: ActivityView['icon']
+      status?: ActivityView['status']
+      callId?: string
+      text?: string
+    }) => {
+      const text = entry.text ?? [entry.label, entry.detail].filter(Boolean).join(' · ')
+      setActivity((current) => [
+        ...current.slice(-300),
+        {
+          id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          at: Date.now(),
+          ...entry,
+          text,
+        },
+      ])
+    },
+    [],
+  )
+
+  /** Marks the row created by a tool call as done or failed, keeping its command/path. */
+  const finishActivity = useCallback(
+    (callId: string, ok: boolean, output: string, durationMs?: number) => {
+      setActivity((current) => {
+        const index = current.findIndex((item) => item.callId === callId && item.status === 'running')
+        if (index === -1) return current
+        const next = current.slice()
+        next[index] = {
+          ...next[index]!,
+          status: ok ? 'done' : 'failed',
+          result: firstLine(output) || (ok ? 'done' : 'failed'),
+          durationMs,
+        }
+        return next
+      })
+    },
+    [],
+  )
 
   const handleEvent = useCallback(
     (event: AgentEvent) => {
       const type = event.type
       if (type === 'run_started') {
         setStatus('running')
-        addActivity('info', `Run started · ${String(event.role)} · ${String(event.modelId)}`)
+        addActivity({
+          kind: 'info',
+          label: 'Run started',
+          detail: [String(event.role), String(event.modelId)].filter(Boolean).join(' · '),
+          icon: 'task',
+        })
       } else if (type === 'step_started') {
-        addActivity('info', `Step ${String(event.step)}`)
+        addActivity({
+          kind: 'info',
+          label: 'Thinking',
+          detail: `Step ${String(event.step)}`,
+          icon: 'think',
+        })
       } else if (type === 'assistant_delta') {
         setStreaming((current) => (current + String(event.text)).slice(-20000))
       } else if (type === 'assistant_message') {
@@ -166,16 +279,24 @@ export function WorkspaceScreen({
         setStreaming('')
       } else if (type === 'tool_call') {
         const args = (event.args ?? {}) as Record<string, unknown>
-        const detail =
-          typeof args.command === 'string'
-            ? args.command
-            : typeof args.path === 'string'
-              ? args.path
-              : JSON.stringify(args).slice(0, 120)
-        addActivity('tool', `${String(event.name)} → ${detail}`)
+        const descriptor = describeTool(String(event.name), args)
+        addActivity({
+          kind: 'tool',
+          label: descriptor.label,
+          detail: descriptor.detail,
+          icon: descriptor.icon,
+          status: 'running',
+          callId: String(event.callId),
+          text: `${String(event.name)} → ${descriptor.detail ?? ''}`,
+        })
       } else if (type === 'tool_result') {
         const text = String(event.output ?? '')
-        addActivity(event.ok ? 'info' : 'error', `${String(event.name)}: ${text.split('\n')[0]?.slice(0, 200) ?? ''}`)
+        finishActivity(
+          String(event.callId),
+          event.ok === true,
+          text,
+          Number(event.durationMs ?? 0) || undefined,
+        )
         setOutput((current) => [
           ...current.slice(-400),
           `$ ${String(event.name)}\n${text.slice(0, 4000)}`,
@@ -187,6 +308,12 @@ export function WorkspaceScreen({
           ])
         }
       } else if (type === 'approval_required') {
+        addActivity({
+          kind: 'info',
+          label: 'Waiting for approval',
+          detail: String(event.reason),
+          icon: 'info',
+        })
         setApprovals((current) => [
           ...current,
           {
@@ -199,6 +326,12 @@ export function WorkspaceScreen({
       } else if (type === 'approval_resolved') {
         setApprovals((current) => current.filter((item) => item.callId !== String(event.callId)))
       } else if (type === 'question_required') {
+        addActivity({
+          kind: 'info',
+          label: 'Waiting for your answer',
+          detail: String(event.question),
+          icon: 'info',
+        })
         setQuestions((current) => [
           ...current,
           {
@@ -211,9 +344,17 @@ export function WorkspaceScreen({
         setQuestions((current) => current.filter((item) => item.callId !== String(event.callId)))
       } else if (type === 'run_paused') {
         setStatus('paused')
+        addActivity({ kind: 'info', label: 'Paused', icon: 'info' })
       } else if (type === 'run_resumed') {
         setStatus('running')
+        addActivity({ kind: 'info', label: 'Resumed', icon: 'info' })
       } else if (type === 'task_started') {
+        addActivity({
+          kind: 'info',
+          label: 'Delegated task',
+          detail: `${String(event.role)} · ${String(event.title)}`,
+          icon: 'task',
+        })
         setTasks((current) => {
           const next = current.filter((task) => task.id !== String(event.taskId))
           return [...next, {
@@ -238,7 +379,7 @@ export function WorkspaceScreen({
           costUsd: Number(event.costUsd ?? 0),
         })
       } else if (type === 'error') {
-        addActivity('error', String(event.message))
+        addActivity({ kind: 'error', label: 'Error', detail: String(event.message), icon: 'error' })
       } else if (type === 'run_finished') {
         setStatus(String(event.status) as typeof status)
         setStreaming('')
@@ -248,18 +389,38 @@ export function WorkspaceScreen({
         const checks = Array.isArray(event.checks) ? event.checks.map(String) : []
         setVerification({ verified: event.verified === true, checks })
         addActivity(
-          event.verified === true ? 'info' : 'error',
-          checks.length
-            ? `Verification: ${checks.join(', ')} ${event.verified === true ? 'passed' : 'did not pass'}`
-            : 'Verification: no typecheck, test or build check ran',
+          event.verified === true
+            ? {
+                kind: 'info',
+                label: 'Verification passed',
+                detail: checks.join(', ') || undefined,
+                icon: 'info',
+              }
+            : {
+                kind: 'error',
+                label: checks.length ? 'Verification failed' : 'Not verified',
+                detail: checks.length ? checks.join(', ') : 'No typecheck, test or build check ran',
+                icon: 'error',
+              },
         )
-        addActivity('info', `Run ${String(event.status)}`)
+        const finished = String(event.status)
+        addActivity({
+          kind: finished === 'success' ? 'info' : finished === 'cancelled' ? 'info' : 'error',
+          label:
+            finished === 'success'
+              ? 'Run completed'
+              : finished === 'cancelled'
+                ? 'Run cancelled'
+                : 'Run failed',
+          detail: String(event.summary ?? '') || undefined,
+          icon: finished === 'success' ? 'info' : 'error',
+        })
         streamCloseRef.current?.()
         streamCloseRef.current = null
         void onUsageChanged()
       }
     },
-    [addActivity, onUsageChanged],
+    [addActivity, finishActivity, onUsageChanged],
   )
 
   const attachData = async (files: File[]): Promise<ProjectDataAttachment[]> => {
@@ -325,7 +486,7 @@ export function WorkspaceScreen({
     } catch (err) {
       setStatus('failed')
       const message = err instanceof ApiError ? err.message : 'Could not start the agent run'
-      addActivity('error', message)
+      addActivity({ kind: 'error', label: 'Error', detail: message, icon: 'error' })
       notify(message, 'err')
     }
   }
@@ -381,7 +542,7 @@ export function WorkspaceScreen({
         imageUrl: element.screenshotUrl,
       },
     ])
-    addActivity('info', `Picked element ${element.selector}`)
+    addActivity({ kind: 'info', label: 'Picked element', detail: element.selector, icon: 'preview' })
   }
 
   const restoreRun = async () => {
