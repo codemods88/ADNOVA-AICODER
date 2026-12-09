@@ -15,12 +15,43 @@
 Hardware for the server itself is modest (1 vCPU / 1 GB is enough for the control plane). Model
 inference is the expensive part; see [MODEL_PROVIDERS.md](MODEL_PROVIDERS.md).
 
+### Linux host setup
+
+The agent runs real commands inside each project workspace through `bash`, so the host needs a
+normal POSIX toolchain. On Debian 12 or Ubuntu 24.04:
+
+```bash
+# Bun runtime
+curl -fsSL https://bun.sh/install | bash
+export PATH="$HOME/.bun/bin:$PATH"
+
+# git + shell tools the agent and terminal use
+sudo apt update
+sudo apt install -y git ripgrep util-linux build-essential python3 curl unzip
+
+# Optional but recommended: Chromium for preview screenshots, console and layout checks
+sudo apt install -y chromium
+# If Chromium is not on PATH (Ubuntu snap), set ADNOVA_CHROME_PATH=/usr/bin/chromium
+
+# Generated projects are usually Node/Vite apps, so the agent needs Node too
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+```
+
+`util-linux` provides `prlimit` (memory/process caps for local-mode commands) and `script` (the
+interactive terminal PTY). Both are detected at runtime; without them the agent still works but
+runs without resource caps or a full PTY.
+
+Run the service as a **dedicated unprivileged user** (e.g. `adnova`) and keep `ADNOVA_DATA_DIR`
+owned by that user. `ADNOVA_SANDBOX=local` confines the working directory to the project
+workspace, but commands still run with that user's host permissions — use `ADNOVA_SANDBOX=docker`
+for untrusted or multi-tenant users. See [DEPLOYMENT.md](DEPLOYMENT.md).
+
 ## 1. Server from source (recommended first run)
 
 ```bash
 git clone https://github.com/codemods88/ADNOVA-AICODER.git
 cd ADNOVA-AICODER
-cd adnova
 bun install
 cp .env.example .env
 bun run build:web          # builds the client the server serves
@@ -87,7 +118,7 @@ server supervisor.
 **Run from source:**
 
 ```bash
-cd adnova
+cd ADNOVA-AICODER
 bun install
 bun run build:web
 cd desktop
@@ -129,7 +160,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for the compose file, reverse proxy, TLS and 
 ## 5. Updating
 
 ```bash
-cd adnova && bun install && bun run build:web
+cd ADNOVA-AICODER && bun install && bun run build:web
 # restart the server; the SQLite schema is created with IF NOT EXISTS on boot
 ```
 

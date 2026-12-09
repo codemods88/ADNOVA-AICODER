@@ -3,7 +3,7 @@
 ## 1. Docker Compose (single node)
 
 ```bash
-cd adnova
+cd ADNOVA-AICODER
 cp .env.example .env      # set ADNOVA_PUBLIC_URL, ADNOVA_SECRET_KEY
 docker compose up -d --build
 docker compose logs -f

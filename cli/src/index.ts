@@ -8,6 +8,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { findBash, findGit } from '@adnova/core'
 
 interface CliConfig {
   url: string
@@ -223,8 +224,10 @@ async function doctor(): Promise<void> {
   } catch (err) {
     rows.push(['Providers', false, err instanceof Error ? err.message : String(err)])
   }
-  const git = Bun.which('git')
+  const git = findGit() ?? Bun.which('git')
   rows.push(['git', Boolean(git), git ?? 'not installed (git features disabled)'])
+  const bash = findBash()
+  rows.push(['bash', Boolean(bash), bash ?? 'not found — agent commands fall back to /bin/sh'])
   const rg = Bun.which('rg')
   rows.push(['ripgrep', Boolean(rg), rg ?? 'optional — search falls back to a JS walker'])
   rows.push(['bun', true, Bun.version])

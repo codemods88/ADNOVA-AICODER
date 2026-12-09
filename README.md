@@ -40,11 +40,13 @@ subscription or API spend**.
 ## Quick start (from source)
 
 Requirements: **Bun ≥ 1.1** (tested on 1.4.5), git, and optionally `ripgrep`, `util-linux` and
-Ollama.
+Ollama. On Linux the agent runs commands in `bash` inside the project workspace; install
+`build-essential`, `python3` and Node.js too if you want generated projects to build and preview.
 
 ```bash
 bun install
 cp .env.example .env          # adjust ports/URLs if needed
+bun run build:web             # required: the server serves web/dist
 bun run server                # http://localhost:4310
 ```
 
