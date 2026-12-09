@@ -867,7 +867,7 @@ export function createRoutes(app: App): Router {
       throw new HttpError(400, 'maxSteps must be positive')
     }
     const maxDurationMs =
-      body.maxDurationMs === null || body.maxDurationMs === undefined ? 600_000 : Number(body.maxDurationMs)
+      body.maxDurationMs === null || body.maxDurationMs === undefined ? 900_000 : Number(body.maxDurationMs)
     if (body.maxDurationMs !== undefined && (!Number.isFinite(maxDurationMs) || maxDurationMs < 1000)) {
       throw new HttpError(400, 'maxDurationMs must be at least 1000')
     }
