@@ -556,7 +556,6 @@ export class AgentRun {
             err.code === 'timeout' ||
             err.code === 'no_provider')
       }
-      if (!cancelled) this.providerFailed = true
       this.status = cancelled ? 'cancelled' : 'failed'
       const message = cancelled
         ? 'Run cancelled'
