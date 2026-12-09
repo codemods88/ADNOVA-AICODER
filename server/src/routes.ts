@@ -120,7 +120,7 @@ function assertCsrf(req: Request): void {
 export function createRoutes(app: App): Router {
   const router = new Router()
   const authLimiter = newLimit(12, 60_000)
-  const chatLimiter = newLimit(30, 60_000)
+  const chatLimiter = newLimit(120, 60_000)
   const apiLimiter = newLimit(600, 60_000)
 
   const auth = (handler: (ctx: AuthedCtx) => Promise<Response>): Handler => {
