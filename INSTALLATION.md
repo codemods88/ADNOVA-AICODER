@@ -10,7 +10,7 @@
 | util-linux (`script`, `prlimit`) | Optional | PTY terminal and resource caps. |
 | Ollama | Optional | Local inference. |
 | Docker | Optional | Container sandbox mode and Docker deployment. |
-| Node.js 18+ | Optional | Only if you build desktop installers. |
+| Node.js 18+ | Recommended | Desktop installers, **and agent verification of Vite/npm projects** (typecheck/test/build). |
 
 Hardware for the server itself is modest (1 vCPU / 1 GB is enough for the control plane). Model
 inference is the expensive part; see [MODEL_PROVIDERS.md](MODEL_PROVIDERS.md).
@@ -33,7 +33,8 @@ sudo apt install -y git ripgrep util-linux build-essential python3 curl unzip
 sudo apt install -y chromium
 # If Chromium is not on PATH (Ubuntu snap), set ADNOVA_CHROME_PATH=/usr/bin/chromium
 
-# Generated projects are usually Node/Vite apps, so the agent needs Node too
+# Generated projects are usually Node/Vite apps. The agent runs their typecheck/test/build
+# scripts for verification, so Node.js and npm are needed on the host:
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
 ```
@@ -46,6 +47,22 @@ Run the service as a **dedicated unprivileged user** (e.g. `adnova`) and keep `A
 owned by that user. `ADNOVA_SANDBOX=local` confines the working directory to the project
 workspace, but commands still run with that user's host permissions — use `ADNOVA_SANDBOX=docker`
 for untrusted or multi-tenant users. See [DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Agent verification requirements
+
+The agent runs a project's typecheck/test/build scripts after editing files. If those scripts
+aren't available (e.g. no `vite` or `npm` on the host), verification reports **"Unverified"** but
+the agent run still completes — verification is advisory, not fatal.
+
+For full verification of generated projects (Vite, npm, etc.), install Node.js on the host:
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+```
+
+Or skip verification for a project by removing its `build`/`test`/`typecheck` scripts from
+`package.json`.
 
 ## 1. Server from source (recommended first run)
 
