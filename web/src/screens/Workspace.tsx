@@ -243,6 +243,7 @@ export function WorkspaceScreen({
           ...next[index]!,
           status: ok ? 'done' : 'failed',
           result: firstLine(output) || (ok ? 'done' : 'failed'),
+          output,
           durationMs,
         }
         return next

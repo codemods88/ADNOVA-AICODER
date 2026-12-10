@@ -59,14 +59,16 @@ export interface ActivityView {
   detail?: string
   /** First line of a tool's output, shown under the action once it finishes. */
   result?: string
+  /** Full tool output, shown when the activity item is expanded. */
+  output?: string
+  /** Round-trip time for a tool call, in milliseconds. */
+  durationMs?: number
   /** Glyph shown in the compact activity list. */
   icon?: ActivityIcon
   /** Live state of a tool call so the row can show a spinner, a check or a failure. */
   status?: 'running' | 'done' | 'failed'
   /** Links a result event back to the activity row that started the call. */
   callId?: string
-  /** Round-trip time for a tool call, in milliseconds. */
-  durationMs?: number
 }
 
 function ActivityGlyph({ icon }: { icon?: ActivityIcon }) {
@@ -562,7 +564,9 @@ export function ChatPanel({
                     </button>
                     <strong>{item.label ?? item.text}</strong>
                     {expanded && item.detail && <> <code>{item.detail}</code></>}
+                    {expanded && item.output && <pre className="activity-output">{item.output}</pre>}
                     {expanded && item.result && <span className="dim"> — {item.result}</span>}
+                    {expanded && item.durationMs && <span className="activity-duration">{item.durationMs} ms</span>}
                     {item.status === 'running' && <span className="live-dot" aria-hidden="true" />}
                   </div>
                 </div>
@@ -620,7 +624,9 @@ export function ChatPanel({
                           <span className="live-step-label">{item.label ?? item.text}</span>
                           {expanded && item.detail && <span className="live-step-detail">{item.detail}</span>}
                         </div>
+                        {expanded && item.output && <pre className="activity-output">{item.output}</pre>}
                         {expanded && item.result && <div className="live-step-result">{item.result}</div>}
+                        {expanded && item.durationMs && <span className="activity-duration">{item.durationMs} ms</span>}
                       </div>
                       <span className="live-step-time">
                         {item.status === 'running'
