@@ -18,26 +18,22 @@ inference is the expensive part; see [MODEL_PROVIDERS.md](MODEL_PROVIDERS.md).
 ### Linux host setup
 
 The agent runs real commands inside each project workspace through `bash`, so the host needs a
-normal POSIX toolchain. On Debian 12 or Ubuntu 24.04:
+normal POSIX toolchain plus Chromium (preview screenshots, console audit, element picking) and
+Node.js/npm (agent verification of Vite/npm projects).
+
+The easiest path is the bundled installer — it detects the OS and installs Bun, Node.js + npm
+and Chromium automatically (no manual apt commands needed):
 
 ```bash
-# Bun runtime
-curl -fsSL https://bun.sh/install | bash
-export PATH="$HOME/.bun/bin:$PATH"
-
-# git + shell tools the agent and terminal use
-sudo apt update
-sudo apt install -y git ripgrep util-linux build-essential python3 curl unzip
-
-# Optional but recommended: Chromium for preview screenshots, console and layout checks
-sudo apt install -y chromium
-# If Chromium is not on PATH (Ubuntu snap), set ADNOVA_CHROME_PATH=/usr/bin/chromium
-
-# Generated projects are usually Node/Vite apps. The agent runs their typecheck/test/build
-# scripts for verification, so Node.js and npm are needed on the host:
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt install -y nodejs
+cd /root/ADNOVA-AICODER   # or wherever you cloned the repo
+bun scripts/install-server-deps.ts
 ```
+
+If you prefer to install manually, you need: `bun`, `git`, `ripgrep`, `util-linux` (for
+`prlimit`/`script`), `build-essential`, `python3`, `curl`, `unzip`, `chromium`, `nodejs` and
+`npm`. `util-linux` provides `prlimit` (memory/process caps for local-mode commands) and
+`script` (the interactive terminal PTY). Both are detected at runtime; without them the agent
+still works but runs without resource caps or a full PTY.
 
 `util-linux` provides `prlimit` (memory/process caps for local-mode commands) and `script` (the
 interactive terminal PTY). Both are detected at runtime; without them the agent still works but
