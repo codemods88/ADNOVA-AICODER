@@ -23,6 +23,7 @@ import { ReviewError } from './review'
 import {
   buildProvider,
   defaultModelsFor,
+  estimateTokens,
   type AgentEvent,
   type ChatImage,
   type ProjectDataRecord,
@@ -1088,7 +1089,49 @@ export function createRoutes(app: App): Router {
           ),
         ].join('\n')
       : ''
-    const context = [memoryContext, vaultContext, projectContext, conversationContext].filter(Boolean).join('\n\n')
+
+    /**
+     * Trims the injected context so the model input (system prompt + context +
+     * task + output allowance) stays within the model's context window. Parts
+     * are dropped oldest / least durable first: conversation history, then
+     * project context, then workspace memory (oldest entries), then vault.
+     */
+    let modelContextWindow = 0
+    try {
+      modelContextWindow = Number(app.getGateway().getModel(selectedModel)?.contextWindow ?? 0)
+    } catch {
+      /* unknown model -> no truncation budget */
+    }
+    let contextParts = [memoryContext, vaultContext, projectContext, conversationContext].filter(Boolean)
+    if (modelContextWindow > 0) {
+      // Reserve ~35% for the system prompt, task and completion allowance.
+      const reserveTokens = Math.floor(modelContextWindow * 0.35) + estimateTokens(message) + 4096
+      const contextBudget = Math.max(512, modelContextWindow - reserveTokens)
+      while (
+        contextParts.length > 1 &&
+        estimateTokens(contextParts.join('\n\n')) > contextBudget
+      ) {
+        // Drop in order: conversation, project, memory, vault.
+        if (conversationContext && contextParts.includes(conversationContext)) {
+          contextParts = contextParts.filter((p) => p !== conversationContext)
+        } else if (projectContext && contextParts.includes(projectContext)) {
+          contextParts = contextParts.filter((p) => p !== projectContext)
+        } else if (memoryContext && contextParts.includes(memoryContext)) {
+          contextParts = contextParts.filter((p) => p !== memoryContext)
+        } else {
+          contextParts = contextParts.filter((p) => p !== vaultContext)
+        }
+      }
+      // Last resort: hard-truncate the largest remaining part from its end.
+      if (estimateTokens(contextParts.join('\n\n')) > contextBudget) {
+        const largest = contextParts.reduce((a, b) => (estimateTokens(a) >= estimateTokens(b) ? a : b))
+        const over = estimateTokens(contextParts.join('\n\n')) - contextBudget
+        const cut = Math.floor(largest.length * (over / estimateTokens(largest)))
+        const trimmed = largest.slice(0, largest.length - cut - 200)
+        contextParts = contextParts.map((p) => (p === largest ? trimmed : p))
+      }
+    }
+    const context = contextParts.join('\n\n')
     const workspaceRoot = app.workspaces.rootFor(project.id).root
     const runId = `arun_${randomUUID().slice(0, 12)}`
     // Atomic check-and-reserve: parallel runs cannot claim the same allowance.
