@@ -64,6 +64,23 @@ sudo apt install -y nodejs
 Or skip verification for a project by removing its `build`/`test`/`typecheck` scripts from
 `package.json`.
 
+## Importing an existing project
+
+On the **Projects** page, use **Import project** to bring in work you already have:
+
+- **Upload ZIP**: zip your project folder (up to 150 MB) and upload it. The archive is extracted
+  server-side with a built-in extractor — no extra tools needed on any OS. `node_modules`,
+  `.DS_Store`/`Thumbs.db`, `__MACOSX` junk and symlink entries are skipped automatically, and a
+  single top-level folder (e.g. `my-project/...`) is unwrapped so files land at the workspace root.
+  If the archive's dev script references files that were not included, the preview will name the
+  missing files so you can add them.
+- **Clone from Git**: paste an `https://`, `ssh://` or `git@host:path` clone URL. For private
+  repositories embed a token in the URL (e.g. `https://TOKEN@github.com/you/repo.git`); it is used
+  only for the clone and never stored. `git` must be installed on the host (see Linux setup above).
+
+Imported projects get the full agent workflow: chat, preview, verification, vault secrets and
+workspace memory.
+
 ## 1. Server from source (recommended first run)
 
 ```bash

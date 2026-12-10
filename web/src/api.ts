@@ -82,6 +82,47 @@ export async function uploadProjectFile(
   return data as { path: string }
 }
 
+/** Imports an existing project from a ZIP archive. Creates the project. */
+export async function importProjectArchive(
+  file: File,
+  meta: { name?: string; description?: string },
+): Promise<{ project: Project }> {
+  if (!csrfToken) await ensureCsrf()
+  const form = new FormData()
+  form.append('file', file)
+  if (meta.name) form.append('name', meta.name)
+  if (meta.description) form.append('description', meta.description)
+  const res = await fetch('/api/projects/import', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { accept: 'application/json', 'x-adnova-csrf': csrfToken },
+    body: form,
+  })
+  const text = await res.text()
+  let data: unknown = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = { error: text.slice(0, 300) }
+  }
+  if (!res.ok) {
+    const message = (data as { error?: string })?.error ?? `Import failed with status ${res.status}`
+    throw new ApiError(res.status, message, (data as { details?: unknown })?.details)
+  }
+  return data as { project: Project }
+}
+
+/** Imports an existing project by cloning a Git repository URL. */
+export async function importProjectFromGit(
+  url: string,
+  meta: { name?: string; description?: string },
+): Promise<{ project: Project }> {
+  return api<{ project: Project }>('/api/projects/import/git', {
+    method: 'POST',
+    body: { url, ...meta },
+  })
+}
+
 /** Downloads the whole project as a tar.gz archive. Returns a Blob. */
 export async function downloadProject(projectId: string): Promise<Blob> {
   if (!csrfToken) await ensureCsrf()

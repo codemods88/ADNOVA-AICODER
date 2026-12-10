@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
-import { ApiError, api, relativeTime, type MeResponse, type Project } from '../api'
-import { PlusIcon, RefreshIcon } from '../components/Icons'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  ApiError,
+  api,
+  importProjectArchive,
+  importProjectFromGit,
+  relativeTime,
+  type MeResponse,
+  type Project,
+} from '../api'
+import { PlusIcon, RefreshIcon, UploadIcon } from '../components/Icons'
 
 export function ProjectsScreen({
   me,
@@ -20,6 +28,15 @@ export function ProjectsScreen({
   const [description, setDescription] = useState('')
   const [template, setTemplate] = useState('static-site')
   const [error, setError] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [importTab, setImportTab] = useState<'zip' | 'git'>('zip')
+  const [importError, setImportError] = useState<string | null>(null)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importName, setImportName] = useState('')
+  const [importDescription, setImportDescription] = useState('')
+  const [importUrl, setImportUrl] = useState('')
+  const [archive, setArchive] = useState<File | null>(null)
+  const archiveInputRef = useRef<HTMLInputElement | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -67,6 +84,65 @@ export function ProjectsScreen({
     }
   }
 
+  const resetImportForm = () => {
+    setImportName('')
+    setImportDescription('')
+    setImportUrl('')
+    setArchive(null)
+    setImportError(null)
+    if (archiveInputRef.current) archiveInputRef.current.value = ''
+  }
+
+  const finishImport = async (project: Project, message: string) => {
+    setImporting(false)
+    resetImportForm()
+    notify(message)
+    await load()
+    onOpen(project)
+  }
+
+  const submitImportArchive = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setImportError(null)
+    if (!archive) {
+      setImportError('Choose a .zip archive of your project first')
+      return
+    }
+    setImportBusy(true)
+    try {
+      const data = await importProjectArchive(archive, {
+        name: importName || undefined,
+        description: importDescription || undefined,
+      })
+      await finishImport(data.project, 'Project imported')
+    } catch (err) {
+      setImportError(err instanceof ApiError ? err.message : 'Import failed')
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const submitImportGit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setImportError(null)
+    if (!importUrl.trim()) {
+      setImportError('Paste the repository clone URL first')
+      return
+    }
+    setImportBusy(true)
+    try {
+      const data = await importProjectFromGit(importUrl.trim(), {
+        name: importName || undefined,
+        description: importDescription || undefined,
+      })
+      await finishImport(data.project, 'Project imported from Git')
+    } catch (err) {
+      setImportError(err instanceof ApiError ? err.message : 'Import failed')
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
   return (
     <div className="page">
       <div className="page-header">
@@ -81,6 +157,16 @@ export function ProjectsScreen({
         <div className="row">
           <button className="btn btn-ghost" onClick={() => void load()} title="Refresh">
             <RefreshIcon /> Refresh
+          </button>
+          <button
+            className="btn btn-ghost"
+            onClick={() => {
+              resetImportForm()
+              setImporting(true)
+            }}
+            title="Import an existing project from a ZIP archive or Git repository"
+          >
+            <UploadIcon /> Import project
           </button>
           <button className="btn btn-primary" onClick={() => setCreating(true)}>
             <PlusIcon /> New project
@@ -205,6 +291,148 @@ export function ProjectsScreen({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {importing && (
+        <div className="modal-backdrop" onClick={() => !importBusy && setImporting(false)}>
+          <div
+            className="modal card"
+            onClick={(event) => event.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="import-project-title"
+          >
+            <h2 id="import-project-title">Import project</h2>
+            <p className="dim" style={{ marginTop: 0, fontSize: 13 }}>
+              Bring in a project you are already working on and let the agent continue where you left off.
+            </p>
+            <div className="side-tabs" role="tablist" aria-label="Import source" style={{ marginBottom: 14 }}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={importTab === 'zip'}
+                className={importTab === 'zip' ? 'active' : ''}
+                onClick={() => setImportTab('zip')}
+                style={{ fontSize: 12.5, padding: '7px 0' }}
+              >
+                Upload ZIP
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={importTab === 'git'}
+                className={importTab === 'git' ? 'active' : ''}
+                onClick={() => setImportTab('git')}
+                style={{ fontSize: 12.5, padding: '7px 0' }}
+              >
+                Clone from Git
+              </button>
+            </div>
+            {importError && <div className="alert" style={{ marginBottom: 12 }}>{importError}</div>}
+
+            {importTab === 'zip' ? (
+              <form onSubmit={submitImportArchive}>
+                <div className="field">
+                  <label className="label" htmlFor="import-archive">Project archive (.zip)</label>
+                  <input
+                    id="import-archive"
+                    ref={archiveInputRef}
+                    className="input"
+                    type="file"
+                    accept=".zip,application/zip"
+                    required
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] ?? null
+                      setArchive(file)
+                      if (file && !importName) {
+                        setImportName(file.name.replace(/\.zip$/i, '').slice(0, 80))
+                      }
+                    }}
+                  />
+                  <p className="hint">
+                    Zip your project folder (up to 150 MB). <code className="mono">node_modules</code> is skipped
+                    automatically; dependencies are reinstalled later. Files inside a single top-level folder are
+                    placed at the workspace root.
+                  </p>
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="import-name">Name</label>
+                  <input
+                    id="import-name"
+                    className="input"
+                    value={importName}
+                    onChange={(e) => setImportName(e.target.value)}
+                    placeholder="Defaults to the archive name"
+                  />
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="import-description">Description</label>
+                  <textarea
+                    id="import-description"
+                    className="textarea"
+                    value={importDescription}
+                    onChange={(e) => setImportDescription(e.target.value)}
+                    placeholder="What is this project?"
+                  />
+                </div>
+                <div className="modal-actions">
+                  <button type="button" className="btn btn-ghost" onClick={() => setImporting(false)} disabled={importBusy}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-primary" disabled={importBusy}>
+                    {importBusy ? 'Importing…' : 'Import project'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={submitImportGit}>
+                <div className="field">
+                  <label className="label" htmlFor="import-url">Repository URL</label>
+                  <input
+                    id="import-url"
+                    className="input"
+                    value={importUrl}
+                    onChange={(e) => setImportUrl(e.target.value)}
+                    placeholder="https://github.com/you/your-project.git"
+                    autoFocus
+                  />
+                  <p className="hint">
+                    Works with https, ssh or git@ URLs. For private repositories, embed a token in the URL — it is
+                    used only for the clone and never stored.
+                  </p>
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="import-git-name">Name</label>
+                  <input
+                    id="import-git-name"
+                    className="input"
+                    value={importName}
+                    onChange={(e) => setImportName(e.target.value)}
+                    placeholder="Defaults to the repository name"
+                  />
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="import-git-description">Description</label>
+                  <textarea
+                    id="import-git-description"
+                    className="textarea"
+                    value={importDescription}
+                    onChange={(e) => setImportDescription(e.target.value)}
+                    placeholder="What is this project?"
+                  />
+                </div>
+                <div className="modal-actions">
+                  <button type="button" className="btn btn-ghost" onClick={() => setImporting(false)} disabled={importBusy}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-primary" disabled={importBusy}>
+                    {importBusy ? 'Cloning…' : 'Import project'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

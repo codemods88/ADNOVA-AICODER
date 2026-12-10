@@ -15,6 +15,7 @@ import {
   type RequestContext,
 } from './http'
 import { listTemplates } from './workspace'
+import { extractZipToDirectory, detectTemplateFromFiles, looksLikeZip } from './zip'
 import { assertNotLastAdmin } from './admin'
 import { modelAllowed, utcDayStart, utcMonthStart } from './usage'
 import { insertArtifact, projectDataContext, readProjectData, validateArtifact } from './artifacts'
@@ -45,6 +46,9 @@ type ProviderView = ReturnType<App['providerViews']>[number]
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+/** Whole-project archives may be larger than single-file uploads. */
+const MAX_IMPORT_ARCHIVE_BYTES = 150 * 1024 * 1024
+const GIT_CLONE_TIMEOUT_MS = 300_000
 const MAX_PICKED_ELEMENTS = 3
 const MAX_PICKED_IMAGE_BYTES = 1_500_000
 
@@ -409,6 +413,120 @@ export function createRoutes(app: App): Router {
     app.activity(id, ctx.user.id, 'project.created', template)
     app.audit(ctx.user.id, 'project.created', id, { name }, ctx.ip)
     return json({ project: { id, name, description: body.description ?? '', template, createdAt: now, updatedAt: now } }, { status: 201 })
+  }))
+
+  /**
+   * Imports an existing project from a ZIP archive. The workspace is created
+   * from the archive contents (node_modules and system junk are dropped), so
+   * the agent can continue working on a project the user already has locally.
+   */
+  router.post('/api/projects/import', mutating(async (ctx) => {
+    const form = await ctx.req.formData()
+    const file = form.get('file')
+    if (!(file instanceof File)) throw new HttpError(400, 'A project archive (.zip) is required')
+    if (file.size > MAX_IMPORT_ARCHIVE_BYTES) {
+      throw new HttpError(413, 'Archives are limited to 150 MB (exclude node_modules when zipping)')
+    }
+    const archive = new Uint8Array(await file.arrayBuffer())
+    if (!looksLikeZip(archive)) {
+      throw new HttpError(400, 'The uploaded file is not a ZIP archive. Zip your project folder and upload the .zip file.')
+    }
+
+    const fallbackName = (file.name || 'Imported project').replace(/\.zip$/i, '').replace(/[\\/]/g, ' ').trim()
+    const name = (String(form.get('name') ?? '').trim() || fallbackName || 'Imported project').slice(0, 80)
+    const description = String(form.get('description') ?? '').slice(0, 500)
+
+    const id = `prj_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+    const now = Date.now()
+    const workspace = app.workspaces.rootFor(id)
+    let template = 'imported'
+    try {
+      await mkdir(workspace.root, { recursive: true, mode: 0o750 })
+      const extracted = await extractZipToDirectory(archive, workspace.root)
+      if (extracted.files.length === 0) {
+        throw new HttpError(400, 'The archive contains no importable project files (only node_modules or empty entries)')
+      }
+      template = detectTemplateFromFiles(extracted.files)
+      await writeFile(join(workspace.root, '.adnova-template'), `${template}\n`, 'utf8')
+    } catch (err) {
+      await app.workspaces.trash(id).catch(() => undefined)
+      if (err instanceof HttpError) throw err
+      throw new HttpError(400, `Import failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+
+    app.db.run(
+      `INSERT INTO projects (id, owner_id, name, description, template, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      ctx.user.id,
+      name,
+      description,
+      template,
+      now,
+      now,
+    )
+    await app.git.init(id).catch(() => undefined)
+    app.activity(id, ctx.user.id, 'project.imported', name)
+    app.audit(ctx.user.id, 'project.imported', id, { name, template }, ctx.ip)
+    return json({ project: { id, name, description, template, createdAt: now, updatedAt: now } }, { status: 201 })
+  }))
+
+  /**
+   * Imports an existing project by cloning its Git repository. The user can
+   * embed credentials in the URL for private repos; the URL is never stored.
+   */
+  router.post('/api/projects/import/git', mutating(async (ctx) => {
+    const body = await ctx.body<{ url?: string; name?: string; description?: string }>()
+    const url = String(body.url ?? '').trim()
+    if (!url) throw new HttpError(400, 'A repository URL is required')
+    if (url.length > 500) throw new HttpError(400, 'Repository URL is too long')
+    // Accept https://, http:// (self-hosted Git), ssh:// and the scp-like
+    // git@host:path form. Anything else (file://, local paths) is rejected.
+    const looksLikeGitUrl =
+      /^https?:\/\/\S+$/i.test(url) ||
+      /^ssh:\/\/\S+$/i.test(url) ||
+      /^git@[\w.-]+:\S+$/i.test(url)
+    if (!looksLikeGitUrl) {
+      throw new HttpError(400, 'Use an https://, ssh:// or git@host:path repository URL')
+    }
+    const name = (String(body.name ?? '').trim() || url.split('/').pop()?.replace(/\.git$/i, '') || 'Imported project').slice(0, 80)
+    const description = String(body.description ?? '').slice(0, 500)
+
+    const id = `prj_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+    const now = Date.now()
+    app.db.run(
+      `INSERT INTO projects (id, owner_id, name, description, template, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      ctx.user.id,
+      name,
+      description,
+      'git-import',
+      now,
+      now,
+    )
+    const workspace = app.workspaces.rootFor(id)
+    try {
+      await mkdir(workspace.root, { recursive: true, mode: 0o750 })
+      // Single-quote for POSIX shells so $ and backticks in the URL are never
+      // interpolated. (cmd.exe fails the clone harmlessly instead.)
+      const quoted = `'${url.replace(/'/g, `'\\''`)}'`
+      const result = await app.workspaces.runCommand(id, `git clone --progress ${quoted} .`, {
+        timeoutMs: GIT_CLONE_TIMEOUT_MS,
+      })
+      if (result.exitCode !== 0) {
+        const detail = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join('\n').slice(-600)
+        throw new HttpError(502, `Git clone failed: ${detail || `exit code ${result.exitCode}`}`)
+      }
+    } catch (err) {
+      await app.workspaces.trash(id).catch(() => undefined)
+      app.db.run('DELETE FROM projects WHERE id = ?', id)
+      if (err instanceof HttpError) throw err
+      throw new HttpError(502, `Git clone failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+    app.activity(id, ctx.user.id, 'project.imported', name)
+    app.audit(ctx.user.id, 'project.imported', id, { name, source: 'git' }, ctx.ip)
+    return json({ project: { id, name, description, template: 'git-import', createdAt: now, updatedAt: now } }, { status: 201 })
   }))
 
   router.get('/api/projects/:id', auth(async (ctx) => {
