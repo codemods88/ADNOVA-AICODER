@@ -31,6 +31,7 @@ export interface AgentRunOptions {
   runner: CommandRunner
   bus?: EventBus
   signal?: AbortSignal
+  /** Step ceiling; 0 or undefined means unlimited. */
   maxSteps?: number
   /** Extra context handed to the agent (project map, prior task summaries). */
   context?: string
@@ -274,7 +275,10 @@ export class AgentRun {
     // Only vision models get the pixels; everyone else keeps the text findings.
     const seesImages = Boolean(model.supportsVision)
     const tools = this.options.tools ?? toolDefinitions()
-    const maxSteps = this.options.maxSteps ?? 100
+    // 0 (or unset) means unlimited steps: the run continues until the task is
+    // done, the user cancels, or a budget limit stops it.
+    const maxSteps =
+      this.options.maxSteps && this.options.maxSteps > 0 ? this.options.maxSteps : Number.POSITIVE_INFINITY
     const initialImages = seesImages ? this.options.images : undefined
     const messages: ChatMessage[] = [
       {

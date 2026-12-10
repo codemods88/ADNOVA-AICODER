@@ -387,7 +387,11 @@ export function injectWebSocketShim(html: string, prefix: string): string {
     `function click(e){if(!active)return;e.preventDefault();e.stopPropagation();` +
     `if(e.stopImmediatePropagation)e.stopImmediatePropagation();var t=e.target;` +
     `if(t&&t.nodeType===1){var s=sel(t),pa=pagePath();stop();` +
-    `window.parent.postMessage({type:"adnova:preview-picked",selector:s,path:pa},"*")}}` +
+    `var r=t.getBoundingClientRect(),c=window.getComputedStyle(t),st={},SK=["display","position","color","background-color","font-size","font-weight","border-radius","padding","margin","border"];` +
+    `for(var i=0;i<SK.length;i++){st[SK[i]]=c.getPropertyValue(SK[i])}` +
+    `window.parent.postMessage({type:"adnova:preview-picked",selector:s,path:pa,` +
+    `tag:t.tagName.toLowerCase(),text:((t.innerText||t.textContent||"")+"").replace(/\\s+/g," ").trim().slice(0,300),` +
+    `rect:{x:r.x,y:r.y,width:r.width,height:r.height},styles:st},"*")}}` +
     `function key(e){if(e.key!=="Escape")return;stop();window.parent.postMessage({type:"adnova:preview-pick-cancelled"},"*")}` +
     `window.addEventListener("message",function(e){if(e.source!==window.parent)return;` +
     `var m=e.data;if(!m||m.type!=="adnova:preview-pick")return;if(m.active===true)start();else stop()});` +

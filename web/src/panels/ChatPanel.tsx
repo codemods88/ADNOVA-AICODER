@@ -701,32 +701,6 @@ export function ChatPanel({
             </span>
           </div>
           <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
-            {onAttachFiles && (
-              <>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Attach project data (Markdown, text or CSV)"
-                  aria-label="Attach project data"
-                  disabled={attaching || busy}
-                  onClick={() => attachInputRef.current?.click()}
-                >
-                  <UploadIcon size={14} />
-                </button>
-                <input
-                  ref={attachInputRef}
-                  type="file"
-                  multiple
-                  accept=".md,.markdown,.txt,.csv,.tsv,.json,.yaml,.yml,.log"
-                  style={{ display: 'none' }}
-                  aria-label="Choose project data files"
-                  onChange={(event) => void attachFiles(event)}
-                />
-              </>
-            )}
-            <span className="dim" style={{ fontSize: 11 }}>
-              {attaching ? 'Adding data…' : `${draft.length}/50000`}
-            </span>
             {busy ? (
               <>
                 <button

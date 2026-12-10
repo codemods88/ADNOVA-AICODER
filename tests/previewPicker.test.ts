@@ -50,6 +50,37 @@ describe('preview picker message gate', () => {
     expect(parsePreviewPick(null)).toBeNull()
   })
 
+  test('carries bounded element details from the preview frame', () => {
+    const pick = parsePreviewPick({
+      type: 'adnova:preview-picked',
+      selector: '#calc',
+      path: '/',
+      tag: 'DIV',
+      text: '  hello world  ',
+      rect: { x: 10, y: 20, width: 100.5, height: 40 },
+      styles: { color: 'red', display: 'flex', evil: 42 },
+    })
+    expect(pick).toMatchObject({
+      selector: '#calc',
+      path: '/',
+      tag: 'DIV',
+      text: 'hello world',
+      rect: { x: 10, y: 20, width: 100.5, height: 40 },
+      styles: { color: 'red', display: 'flex' },
+    })
+
+    // Malformed details are dropped, not trusted.
+    const stripped = parsePreviewPick({
+      type: 'adnova:preview-picked',
+      selector: '#calc',
+      path: '/',
+      rect: { x: 'x', width: 1 },
+      styles: ['not', 'an', 'object'],
+      tag: 9,
+    })
+    expect(stripped).toEqual({ selector: '#calc', path: '/' })
+  })
+
   test('recognises the cancellation message', () => {
     expect(isPreviewPickCancelled({ type: 'adnova:preview-pick-cancelled' })).toBe(true)
     expect(isPreviewPickCancelled({ type: 'adnova:preview-picked' })).toBe(false)

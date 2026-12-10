@@ -858,6 +858,34 @@ export function createRoutes(app: App): Router {
   }))
 
   // ---------- chat & agent runs ----------
+  /**
+   * The newest run for this project that is still active, plus the most recent
+   * run of any status. The workspace uses this to reattach its event stream
+   * (and the activity trail) after the user leaves and comes back.
+   */
+  router.get('/api/projects/:id/active-run', auth(async (ctx) => {
+    const project = loadProject(app, ctx.user, ctx.params.id)
+    const rows = app.db.all<{ id: string; status: string }>(
+      `SELECT id, status FROM agent_runs WHERE project_id = ? AND user_id = ?
+       ORDER BY created_at DESC LIMIT 10`,
+      project.id,
+      ctx.user.id,
+    )
+    // A DB row can stay 'running' after a server restart; only a run the
+    // orchestrator still tracks with an active status is genuinely running.
+    const activeStatuses = new Set(['planning', 'running', 'paused'])
+    const active = rows.find((row) => {
+      const live = app.orchestrator.getRun(row.id)
+      return live !== undefined && activeStatuses.has(live.status)
+    })
+    const last = rows[0]
+    return json({
+      runId: active?.id ?? null,
+      status: active ? (app.orchestrator.getRun(active.id)?.status ?? null) : null,
+      lastRunId: last?.id ?? null,
+    })
+  }))
+
   router.get('/api/projects/:id/messages', auth(async (ctx) => {
     const project = loadProject(app, ctx.user, ctx.params.id)
     const conversationId = ctx.url.searchParams.get('conversationId')
@@ -902,9 +930,9 @@ export function createRoutes(app: App): Router {
       maxCostUsd?: unknown
       /** Per-run token ceiling; 0 means inherit account limits. */
       maxTokens?: unknown
-      /** Per-run agent step ceiling; 0 means default 12. */
+      /** Per-run agent step ceiling; 0 means unlimited. */
       maxSteps?: unknown
-      /** Per-run hard timeout in ms; 0 means default 10 minutes. */
+      /** Per-run hard timeout in ms; 0 means unlimited. */
       maxDurationMs?: unknown
       /** Approve every tool call in this run without asking. */
       autoApprove?: unknown
@@ -982,14 +1010,14 @@ export function createRoutes(app: App): Router {
     if (body.maxTokens !== undefined && (!Number.isFinite(maxTokens) || maxTokens < 0)) {
       throw new HttpError(400, 'maxTokens must be zero or positive')
     }
-    const maxSteps = body.maxSteps === null || body.maxSteps === undefined ? 100 : Number(body.maxSteps)
-    if (body.maxSteps !== undefined && (!Number.isFinite(maxSteps) || maxSteps < 1)) {
-      throw new HttpError(400, 'maxSteps must be positive')
+    const maxSteps = body.maxSteps === null || body.maxSteps === undefined ? 0 : Number(body.maxSteps)
+    if (body.maxSteps !== undefined && (!Number.isFinite(maxSteps) || maxSteps < 0)) {
+      throw new HttpError(400, 'maxSteps must be zero (unlimited) or positive')
     }
     const maxDurationMs =
-      body.maxDurationMs === null || body.maxDurationMs === undefined ? 900_000 : Number(body.maxDurationMs)
-    if (body.maxDurationMs !== undefined && (!Number.isFinite(maxDurationMs) || maxDurationMs < 1000)) {
-      throw new HttpError(400, 'maxDurationMs must be at least 1000')
+      body.maxDurationMs === null || body.maxDurationMs === undefined ? 0 : Number(body.maxDurationMs)
+    if (body.maxDurationMs !== undefined && (!Number.isFinite(maxDurationMs) || maxDurationMs < 0)) {
+      throw new HttpError(400, 'maxDurationMs must be zero (unlimited) or positive')
     }
     const autoApprove = body.autoApprove === undefined ? undefined : Boolean(body.autoApprove)
     let conversationId = body.conversationId
@@ -1161,8 +1189,8 @@ export function createRoutes(app: App): Router {
         finishedAt: row.finished_at,
         maxCostUsd: row.max_cost_usd ?? 0,
         maxTokens: row.max_tokens ?? 0,
-        maxSteps: row.max_steps ?? 100,
-        maxDurationMs: row.max_duration_ms ?? 600000,
+        maxSteps: row.max_steps ?? 0,
+        maxDurationMs: row.max_duration_ms ?? 0,
       },
       events: app.orchestrator.bus.eventsFor(row.id),
     })
@@ -1340,6 +1368,30 @@ export function createRoutes(app: App): Router {
   }))
 
   router.get('/api/providers', auth(async (ctx) => json({ providers: visibleProviders(ctx.user) })))
+
+  /** Global deployment settings. Fallback model is used when a model's provider fails. */
+  router.get('/api/settings/fallback-model', auth(async (ctx) => {
+    const row = app.db.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', 'fallback_model')
+    return json({ model: row?.value ?? '' })
+  }))
+
+  router.put('/api/settings/fallback-model', mutating(async (ctx) => {
+    if (ctx.user.role !== 'admin') throw new HttpError(403, 'Only an administrator can change the fallback model')
+    const body = await ctx.body<{ model?: string }>()
+    const model = String(body.model ?? '').trim().slice(0, 200)
+    if (model) {
+      app.db.run(
+        `INSERT INTO settings (key, value) VALUES ('fallback_model', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        model,
+      )
+    } else {
+      app.db.run(`DELETE FROM settings WHERE key = 'fallback_model'`)
+    }
+    await app.reloadProviders()
+    app.audit(ctx.user.id, 'settings.fallback_model', undefined, { model: model || '(none)' }, ctx.ip)
+    return json({ ok: true, model })
+  }))
 
   // Discovers models before saving a connection. An existing key is reused when
   // the form leaves it blank, so refreshing a saved provider is one click.
@@ -1762,7 +1814,14 @@ export function createRoutes(app: App): Router {
 
   router.post('/api/projects/:id/preview/element', mutating(async (ctx) => {
     const project = loadProject(app, ctx.user, ctx.params.id, 'write')
-    const body = await ctx.body<{ path?: string; selector?: string }>()
+    const body = await ctx.body<{
+      path?: string
+      selector?: string
+      tag?: string
+      text?: string
+      rect?: { x?: number; y?: number; width?: number; height?: number }
+      styles?: Record<string, string>
+    }>()
     const selector = String(body.selector ?? '').trim()
     if (!selector) throw new HttpError(400, 'selector is required')
     if (!app.capturePreviewElement) {
@@ -1775,6 +1834,32 @@ export function createRoutes(app: App): Router {
       })
       return json({ element })
     } catch (err) {
+      // Without Chromium on the host the CDP capture cannot run. Fall back to
+      // the details the preview frame itself reported so the agent still gets
+      // the element's selector, styles and geometry (no screenshot).
+      const rect = body.rect
+      const hasClientData = Boolean(body.tag || body.text || rect || body.styles)
+      if (hasClientData) {
+        return json({
+          element: {
+            selector,
+            tag: String(body.tag ?? 'element'),
+            text: String(body.text ?? '').slice(0, 300),
+            rect: {
+              x: Number(rect?.x ?? 0),
+              y: Number(rect?.y ?? 0),
+              width: Number(rect?.width ?? 0),
+              height: Number(rect?.height ?? 0),
+            },
+            styles: Object.fromEntries(
+              Object.entries(body.styles ?? {})
+                .filter(([, value]) => typeof value === 'string')
+                .slice(0, 20),
+            ),
+            screenshotUrl: '',
+          },
+        })
+      }
       throw new HttpError(502, err instanceof Error ? err.message : 'Could not capture that element')
     }
   }))

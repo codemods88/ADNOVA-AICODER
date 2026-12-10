@@ -43,13 +43,14 @@ function scriptsOf(workspace: string): Record<string, unknown> {
 
 /**
  * Every check the project declares, strongest first: typecheck, then tests,
- * then a build. Returns an empty list when the project declares none, so
- * verification is simply skipped.
+ * then a build. When the project has TypeScript configured but no typecheck
+ * script, a direct `tsc --noEmit` check is synthesized so projects the agent
+ * (or the user) created without scripts still get verified.
  */
 export function detectVerifyCommands(workspace: string): VerifyPlan[] {
   const scripts = scriptsOf(workspace)
   const manager = packageManager(workspace)
-  return SCRIPT_ORDER.filter(
+  const plans: VerifyPlan[] = SCRIPT_ORDER.filter(
     (name) => {
       const script = String(scripts[name] ?? '').trim()
       if (!script.length) return false
@@ -59,6 +60,25 @@ export function detectVerifyCommands(workspace: string): VerifyPlan[] {
       return true
     },
   ).map((name) => ({ command: `${manager} run ${name}`, label: name }))
+  if (!plans.some((plan) => plan.label === 'typecheck') && hasSourceFiles(workspace) && existsSync(join(workspace, 'tsconfig.json'))) {
+    // The project never declared a typecheck script; run the compiler directly.
+    plans.unshift({ command: typecheckCommand(manager), label: 'typecheck (tsc --noEmit)' })
+  }
+  return plans
+}
+
+/** Runs the project's TypeScript compiler without emitting anything. */
+function typecheckCommand(manager: string): string {
+  switch (manager) {
+    case 'npm':
+      return 'npx --no-install tsc --noEmit'
+    case 'pnpm':
+      return 'pnpm exec tsc --noEmit'
+    case 'yarn':
+      return 'yarn tsc --noEmit'
+    default:
+      return 'bun x tsc --noEmit'
+  }
 }
 
 /** Returns true when the workspace contains any source files that a

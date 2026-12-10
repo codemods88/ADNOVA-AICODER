@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api, formatMoney, formatTokens, type Integration, type MeResponse } from '../api'
 import type { Theme } from '../App'
 import { MoonIcon, RefreshIcon, SunIcon } from '../components/Icons'
@@ -75,20 +75,26 @@ export function SettingsScreen({
   const [integrations, setIntegrations] = useState<Integration[]>([])
   const [githubToken, setGithubToken] = useState('')
   const [busy, setBusy] = useState(false)
+  /** Provider currently loaded into the form for editing (upsert on save). */
+  const [editingProvider, setEditingProvider] = useState<string | null>(null)
+  const [fallbackModel, setFallbackModel] = useState('')
+  const providerFormRef = useRef<HTMLFormElement | null>(null)
 
   const load = useCallback(async () => {
     try {
-      const [tokenData, providerData, usageData, integrationData] = await Promise.all([
+      const [tokenData, providerData, usageData, integrationData, fallbackData] = await Promise.all([
         api<{ tokens: typeof tokens }>('/api/auth/tokens'),
         api<{ providers: ProviderView[] }>('/api/providers'),
         api<{ summary: UsageSummary; budget: UserBudgetView }>('/api/usage'),
         api<{ integrations: Integration[] }>('/api/integrations'),
+        api<{ model: string }>('/api/settings/fallback-model'),
       ])
       setTokens(tokenData.tokens)
       setProviders(providerData.providers)
       setUsage(usageData.summary)
       setBudget(usageData.budget)
       setIntegrations(integrationData.integrations)
+      setFallbackModel(fallbackData.model ?? '')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not load settings', 'err')
     }
@@ -290,11 +296,59 @@ export function SettingsScreen({
         },
       })
       setProviderForm((current) => ({ ...current, apiKey: '' }))
+      setEditingProvider(null)
       await load()
       await onChanged()
       notify('Provider saved')
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Could not save the provider', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Loads an existing provider into the form; saving updates it in place. */
+  const editProvider = (provider: ProviderView) => {
+    setEditingProvider(provider.id)
+    setPresetId('')
+    setProviderForm({
+      id: provider.id,
+      kind: provider.kind,
+      label: provider.label,
+      baseUrl: provider.baseUrl,
+      // Leave the key blank: an empty key keeps the stored one on save.
+      apiKey: '',
+      free: provider.models.every((model) => model.local),
+      models: provider.models.map((model) => model.name).join(', '),
+    })
+    providerFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  const cancelEditProvider = () => {
+    setEditingProvider(null)
+    const preset = PROVIDER_PRESETS[0]!
+    setPresetId(preset.id)
+    setProviderForm({
+      id: preset.id,
+      kind: preset.kind,
+      label: preset.label,
+      baseUrl: preset.baseUrl,
+      apiKey: '',
+      free: false,
+      models: preset.models,
+    })
+  }
+
+  const saveFallbackModel = async () => {
+    setBusy(true)
+    try {
+      await api('/api/settings/fallback-model', {
+        method: 'PUT',
+        body: { model: fallbackModel },
+      })
+      notify(fallbackModel ? 'Fallback model saved' : 'Fallback model cleared')
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Could not save the fallback model', 'err')
     } finally {
       setBusy(false)
     }
@@ -553,6 +607,15 @@ export function SettingsScreen({
                     {me.user.role === 'admin' && (
                       <button
                         className="btn btn-sm"
+                        onClick={() => editProvider(provider)}
+                        title="Edit this provider's endpoint, key and model list"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {me.user.role === 'admin' && (
+                      <button
+                        className="btn btn-sm"
                         onClick={() => void refreshProviderModels(provider)}
                         title="Discover the latest models and add them to the chat model selector"
                       >
@@ -580,9 +643,42 @@ export function SettingsScreen({
           </tbody>
         </table>
 
+        {me.user.role === 'admin' && (
+          <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--border)' }}>
+            <div className="row" style={{ gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+              <div className="field" style={{ marginBottom: 0, minWidth: 260, flex: 1 }}>
+                <label className="label" htmlFor="fallback-model">Fallback model (when a model's provider fails)</label>
+                <select
+                  id="fallback-model"
+                  className="select"
+                  value={fallbackModel}
+                  onChange={(event) => setFallbackModel(event.target.value)}
+                >
+                  <option value="">No fallback</option>
+                  {providers.flatMap((provider) =>
+                    provider.models.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {provider.label} · {model.name}
+                      </option>
+                    )),
+                  )}
+                </select>
+                <p className="hint">
+                  When the selected model's provider errors, the agent retries the run on this model instead of failing.
+                </p>
+              </div>
+              <button className="btn btn-sm" onClick={() => void saveFallbackModel()} disabled={busy}>
+                Save fallback
+              </button>
+            </div>
+          </div>
+        )}
+
         {me.user.role === 'admin' ? (
-          <form onSubmit={addProvider} style={{ marginTop: 18 }}>
-            <h3 style={{ fontSize: 14, margin: '0 0 10px' }}>Add or update a provider</h3>
+          <form ref={providerFormRef} onSubmit={addProvider} style={{ marginTop: 18 }}>
+            <h3 style={{ fontSize: 14, margin: '0 0 10px' }}>
+              {editingProvider ? `Edit provider: ${editingProvider}` : 'Add or update a provider'}
+            </h3>
             <div className="field">
               <label className="label" htmlFor="provider-preset">Service</label>
               <select id="provider-preset" className="select" value={presetId} onChange={(event) => applyPreset(event.target.value)}>
@@ -659,6 +755,11 @@ export function SettingsScreen({
                 {busy ? 'Working…' : 'Discover models'}
               </button>
               <button className="btn btn-primary btn-sm" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save provider'}</button>
+              {editingProvider && (
+                <button className="btn btn-ghost btn-sm" type="button" onClick={cancelEditProvider} disabled={busy}>
+                  Cancel edit
+                </button>
+              )}
             </div>
             <p className="hint" style={{ marginTop: 8 }}>
               Local/private OpenAI-compatible servers can leave the API key blank. Cloud providers need their real API key.

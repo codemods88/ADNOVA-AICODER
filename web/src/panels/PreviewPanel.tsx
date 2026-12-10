@@ -5,6 +5,7 @@ import {
   isPreviewPickCancelled,
   parsePreviewPick,
   PreviewPickGate,
+  type PreviewPick,
 } from '../previewPicker'
 
 export interface PreviewState {
@@ -87,7 +88,7 @@ export function PreviewPanel({
   }, [projectId, refreshSignal])
 
   const capturePickedElement = useCallback(
-    async (selector: string, path: string) => {
+    async (picked: PreviewPick) => {
       // The preview is untrusted project code. Only the first message from an
       // active pick may start a capture; repeated or background messages are
       // ignored even if they arrive before React has re-rendered.
@@ -97,10 +98,22 @@ export function PreviewPanel({
       try {
         const data = await api<{ element: PreviewElement }>(
           `/api/projects/${projectId}/preview/element`,
-          { method: 'POST', body: { path, selector } },
+          {
+            method: 'POST',
+            body: {
+              path: picked.path,
+              selector: picked.selector,
+              // Client-reported details let the server fall back to a
+              // screenshot-less capture when Chromium is not installed.
+              tag: picked.tag,
+              text: picked.text,
+              rect: picked.rect,
+              styles: picked.styles,
+            },
+          },
         )
         onPickElement?.(data.element)
-        notify(`Picked ${selector}`)
+        notify(`Picked ${picked.selector}`)
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Could not capture that element', 'err')
       } finally {
@@ -118,7 +131,7 @@ export function PreviewPanel({
       if (event.source !== frameRef.current?.contentWindow) return
       const picked = parsePreviewPick(event.data)
       if (picked) {
-        void capturePickedElement(picked.selector, picked.path)
+        void capturePickedElement(picked)
       } else if (isPreviewPickCancelled(event.data)) {
         pickGate.deactivate()
         setPicking(false)

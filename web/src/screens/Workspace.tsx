@@ -208,8 +208,6 @@ export function WorkspaceScreen({
     }
   }, [project.id])
 
-  useEffect(() => () => streamCloseRef.current?.(), [])
-
   const addActivity = useCallback(
     (entry: {
       kind: ActivityView['kind']
@@ -427,6 +425,53 @@ export function WorkspaceScreen({
     },
     [addActivity, finishActivity, onUsageChanged],
   )
+
+  /**
+   * Reattach to the project's agent work after leaving and returning: an
+   * active run resumes its live event stream (the server replays its history,
+   * rebuilding the activity trail and streaming messages), and otherwise the
+   * most recent run's events are replayed once so the activity trail survives
+   * navigation.
+   */
+  const reattach = useCallback(async () => {
+    try {
+      const data = await api<{
+        runId: string | null
+        status: string | null
+        lastRunId: string | null
+      }>(`/api/projects/${project.id}/active-run`)
+      if (data.runId) {
+        setRunId(data.runId)
+        setStatus((data.status as typeof status) ?? 'running')
+        streamCloseRef.current?.()
+        streamCloseRef.current = openEventStream(data.runId, handleEvent, () => {
+          setStatus((current) => (current === 'planning' || current === 'running' ? 'failed' : current))
+          notify('Lost the connection to the agent run', 'err')
+        })
+        return
+      }
+      if (data.lastRunId) {
+        const run = await api<{ events: AgentEvent[] }>(`/api/runs/${data.lastRunId}`).catch(() => null)
+        if (run?.events?.length) {
+          for (const event of run.events) handleEvent(event)
+        }
+      }
+    } catch {
+      /* the project may have been deleted; nothing to reattach to */
+    }
+  }, [project.id, handleEvent, notify])
+
+  // After the prior conversation loads, reattach to the agent's activity.
+  useEffect(() => {
+    let cancelled = false
+    const timer = setTimeout(() => {
+      if (!cancelled) void reattach()
+    }, 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [reattach])
 
   const attachData = async (files: File[]): Promise<ProjectDataAttachment[]> => {
     const attached: ProjectDataAttachment[] = []

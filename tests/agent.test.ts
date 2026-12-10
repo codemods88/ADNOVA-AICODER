@@ -606,6 +606,23 @@ describe('automatic verification', () => {
     expect(detectVerifyCommand(root)).toBeNull()
   })
 
+  test('synthesizes a tsc typecheck when tsconfig exists without a typecheck script', async () => {
+    const dir = join(root, 'verify-synth')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'synth', scripts: { test: 'node check.js' } }))
+    await writeFile(join(dir, 'tsconfig.json'), '{"compilerOptions":{}}')
+    await writeFile(join(dir, 'index.ts'), 'export const one = 1\n')
+    expect(detectVerifyCommands(dir).map((plan) => plan.label)).toEqual(['typecheck (tsc --noEmit)', 'test'])
+    expect(detectVerifyCommands(dir)[0]!.command).toBe('bun x tsc --noEmit')
+
+    // A declared typecheck script wins over the synthesized one.
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'synth', scripts: { typecheck: 'node check.js', test: 'node check.js' } }),
+    )
+    expect(detectVerifyCommands(dir).map((plan) => plan.label)).toEqual(['typecheck', 'test'])
+  })
+
   test('falls back to test, then build, and uses the project package manager', async () => {
     const dir = join(root, 'verify-fallback')
     await mkdir(dir, { recursive: true })

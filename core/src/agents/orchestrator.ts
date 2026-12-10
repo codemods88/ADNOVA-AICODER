@@ -257,9 +257,9 @@ export class AgentOrchestrator {
     maxCostUsd?: number
     /** Per-run token ceiling; 0 means inherit account limits. */
     maxTokens?: number
-    /** Per-run agent step ceiling; 0 means default 12. */
+    /** Per-run agent step ceiling; 0 means unlimited. */
     maxSteps?: number
-    /** Per-run hard timeout in ms; 0 means default 10 minutes. */
+    /** Per-run hard timeout in ms; 0 means unlimited. */
     maxDurationMs?: number
     /** Approve every tool call in this run without asking. */
     autoApprove?: boolean

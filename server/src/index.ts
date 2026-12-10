@@ -133,10 +133,17 @@ async function main() {
     const models = providerCache.flatMap((p) => p.models)
     const providers = providerCache.map((p) => buildProvider(p.config))
     const fallbacks: Record<string, string[]> = {}
-    for (const local of models.filter((m) => m.providerId === 'ollama')) {
-      fallbacks[local.id] = models
-        .filter((m) => m.providerId === 'ollama' && m.id !== local.id)
-        .map((m) => m.id)
+    // Admin-configured global fallback model: every other model falls back to
+    // it first when its provider fails.
+    const configuredFallback = db
+      .get<{ value: string }>('SELECT value FROM settings WHERE key = ?', 'fallback_model')?.value
+    for (const model of models) {
+      const chain: string[] = []
+      if (configuredFallback && configuredFallback !== model.id) chain.push(configuredFallback)
+      for (const local of models.filter((m) => m.providerId === 'ollama' && m.id !== model.id)) {
+        if (!chain.includes(local.id)) chain.push(local.id)
+      }
+      if (chain.length) fallbacks[model.id] = chain
     }
     ;(gateway as unknown as { options: { fallbacks?: Record<string, string[]> } }).options.fallbacks = fallbacks
     gateway.replaceAll(providers, models, config.defaultModel ?? pickDefaultModel(models)?.id)
@@ -558,7 +565,15 @@ async function main() {
     }
     const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}`
     const capture = await capturePage(target, { elementSelector: selector })
-    if (!capture.element) throw new Error('The element could not be captured.')
+    if (!capture.element) {
+      if (capture.png.length === 0) {
+        throw new Error(
+          'Element screenshots need Chromium or Chrome installed on the server (sudo apt install -y chromium). ' +
+            'The element was picked, but no browser is available to photograph it.',
+        )
+      }
+      throw new Error('The element could not be captured.')
+    }
     const saved = await screenshots.save(projectId, capture.element.png)
     return {
       selector,
