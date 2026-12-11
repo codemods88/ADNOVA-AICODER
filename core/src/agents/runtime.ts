@@ -310,6 +310,9 @@ export class AgentRun {
     /** Tracks files that repeatedly fail with ENOENT to auto-clear stale memory. */
     const failedFileReads = new Map<string, number>()
     const MAX_FAILED_READS = 3
+    /** Tracks commands that repeatedly fail so the agent stops retrying them. */
+    const failedCommands = new Map<string, number>()
+    const MAX_FAILED_COMMANDS = 3
     this.status = 'running'
     this.emit({ type: 'run_started', role: this.options.role, task: this.options.task, modelId })
 
@@ -486,6 +489,22 @@ export class AgentRun {
                   content: `Project memory was automatically cleared because the file "${filePath}" could not be found after ${count} attempts. The memory may have contained stale references.`,
                 })
               }
+            }
+          }
+          // Circuit breaker: stop the agent from retrying the same failing command endlessly.
+          if (
+            !outcome.ok &&
+            call.function.name === 'run_command'
+          ) {
+            const cmd = String(args.command ?? '')
+            const count = (failedCommands.get(cmd) ?? 0) + 1
+            failedCommands.set(cmd, count)
+            if (count >= MAX_FAILED_COMMANDS) {
+              messages.push({
+                role: 'user',
+                content: `The command "${cmd}" has failed ${count} times. Stop retrying it — try a different approach or report the blocker to the user.`,
+              })
+              failedCommands.delete(cmd)
             }
           }
           if (outcome.images?.length && seesImages) {
