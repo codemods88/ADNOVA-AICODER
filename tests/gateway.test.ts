@@ -218,6 +218,109 @@ describe('OpenAI-compatible gateway', () => {
     expect(result.modelId).toBe('fake:fake-model')
   })
 
+  test('uses a larger-window model when the requested one overflows', async () => {
+    mode = 'text'
+    const config: ProviderConfig = {
+      id: 'fake',
+      kind: 'openai',
+      label: 'Fake',
+      baseUrl,
+      enabled: true,
+      models: [{ name: 'small-model' }, { name: 'large-model' }],
+    }
+    const models: ModelInfo[] = [
+      {
+        id: 'fake:small-model',
+        providerId: 'fake',
+        name: 'small-model',
+        label: 'Small',
+        contextWindow: 2000,
+        inputPerMTokens: 0,
+        outputPerMTokens: 0,
+        local: true,
+        supportsTools: true,
+      },
+      {
+        id: 'fake:large-model',
+        providerId: 'fake',
+        name: 'large-model',
+        label: 'Large',
+        contextWindow: 128000,
+        inputPerMTokens: 0,
+        outputPerMTokens: 0,
+        local: true,
+        supportsTools: true,
+      },
+    ]
+    const gateway = new ModelGateway({
+      models,
+      providers: [new OpenAiCompatibleProvider(config)],
+      retryDelayMs: 1,
+      sleep: async () => undefined,
+      maxRetries: 0,
+    })
+    const result = await gateway.complete({
+      model: 'fake:small-model',
+      messages: [{ role: 'user', content: 'y'.repeat(9000) }],
+    })
+    expect(result.text).toBe('Hello world')
+    expect(result.modelId).toBe('fake:large-model')
+  })
+
+  test('reports the requested model\u2019s error instead of the last fallback', async () => {
+    mode = 'always-500'
+    const failing: ProviderConfig = {
+      id: 'broken',
+      kind: 'openai',
+      label: 'Broken',
+      baseUrl,
+      apiKey: 'sk-test',
+      enabled: true,
+      models: [{ name: 'broken-model' }],
+    }
+    // A dead endpoint on the fallback: connecting fails immediately.
+    const dead: ProviderConfig = {
+      id: 'dead',
+      kind: 'openai',
+      label: 'Dead',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      apiKey: 'sk-test',
+      enabled: true,
+      models: [{ name: 'dead-model' }],
+    }
+    const models: ModelInfo[] = ['broken', 'dead'].map((providerId) => ({
+      id: `${providerId}:${providerId}-model`,
+      providerId,
+      name: `${providerId}-model`,
+      label: providerId,
+      contextWindow: 128000,
+      inputPerMTokens: 0,
+      outputPerMTokens: 0,
+      local: true,
+      supportsTools: true,
+    }))
+    const gateway = new ModelGateway({
+      models,
+      providers: [new OpenAiCompatibleProvider(failing), new OpenAiCompatibleProvider(dead)],
+      fallbacks: { 'broken:broken-model': ['dead:dead-model'] },
+      retryDelayMs: 1,
+      sleep: async () => undefined,
+      maxRetries: 0,
+    })
+    let message = ''
+    try {
+      await gateway.complete({
+        model: 'broken:broken-model',
+        messages: [{ role: 'user', content: 'hi' }],
+      })
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err)
+    }
+    expect(message).toContain('HTTP 500')
+    expect(message).toContain('Fallback models also failed')
+    expect(message).toContain('dead:dead-model')
+  })
+
   test('refuses a paid model when the provider has no key and the limit is zero', async () => {
     mode = 'text'
     const gateway = makeGateway({ inputPrice: 3 })
@@ -644,5 +747,18 @@ describe('model registry defaults', () => {
     })
     expect(cloud[0]!.inputPerMTokens).toBeGreaterThan(0)
     expect(cloud[0]!.local).toBe(false)
+  })
+
+  test('a free-tier cloud model still gets a cloud-sized context window', () => {
+    const models = defaultModelsFor({
+      id: 'Nvidia',
+      kind: 'openai',
+      label: 'Nvidia',
+      baseUrl: 'https://integrate.api.nvidia.com/v1',
+      enabled: true,
+      models: [{ name: 'nemotron-3-ultra', local: true }],
+    })
+    expect(models[0]!.local).toBe(true)
+    expect(models[0]!.contextWindow).toBe(128000)
   })
 })

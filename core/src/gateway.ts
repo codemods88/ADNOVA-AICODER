@@ -14,7 +14,7 @@ import {
   addUsage,
   assertModelPriced,
   assertWithinSpendLimit,
-  estimateMessagesTokens,
+  estimateRequestTokens,
   usageCost,
 } from './pricing'
 
@@ -284,28 +284,91 @@ export class ModelGateway {
     }
     const budget = this.resolveBudget(request)
     const softPercent = this.options.softLimitPercent ?? DEFAULT_SOFT_BUDGET_LIMIT_PERCENT
-    const candidates = (
+    const chain = (
       this.budgetShare(budget) >= softPercent
         ? this.softLandingCandidates(requested)
         : this.chain(request.model)
     ).filter(accessible)
-    if (!candidates.length) {
+    const primary = chain[0] ?? requested
+    // The requested model is always tried first. Fallbacks whose provider is
+    // known to be down are skipped so a dead endpoint cannot mask the real
+    // failure of the model the user actually picked.
+    const tried = new Set<string>()
+    const queue: ModelInfo[] = []
+    for (const model of chain) {
+      if (tried.has(model.id)) continue
+      if (model.id !== primary.id) {
+        const health = this.healthCache.get(model.providerId)
+        if (health && !health.ok) continue
+      }
+      tried.add(model.id)
+      queue.push(model)
+    }
+    if (!queue.length) {
       throw new GatewayError('No accessible model is available for this user.', 'no_provider')
     }
-    let lastError: unknown
 
-    for (const model of candidates) {
-      const provider = this.providerFor(model)
-      this.assertBudget(model, request, budget, provider.hasKey)
+    const maxTokens = request.maxTokens ?? 4096
+    const estimated = estimateRequestTokens(request.messages, request.tools)
+    const failures: Array<{ model: ModelInfo; error: GatewayError }> = []
+    let expandedForOverflow = false
 
-      const maxTokens = request.maxTokens ?? 4096
-      const estimated = estimateMessagesTokens(request.messages)
+    /** Adds other configured models that fit the conversation after an overflow. */
+    const addLargerWindowCandidates = () => {
+      if (expandedForOverflow) return
+      expandedForOverflow = true
+      const needed = estimated + maxTokens
+      const extras = this.models
+        .filter((model) => {
+          if (tried.has(model.id) || !accessible(model) || !model.supportsTools) return false
+          if (model.contextWindow < needed + Math.ceil(needed * 0.05)) return false
+          const health = this.healthCache.get(model.providerId)
+          return !health || health.ok
+        })
+        .sort((a, b) => a.contextWindow - b.contextWindow)
+        .slice(0, 3)
+      for (const extra of extras) {
+        tried.add(extra.id)
+        queue.push(extra)
+      }
+    }
+
+    for (let index = 0; index < queue.length; index++) {
+      const model = queue[index]!
+      let provider: Provider
+      try {
+        provider = this.providerFor(model)
+      } catch (err) {
+        // A fallback pointing at a removed provider must not kill the chain.
+        const gatewayError =
+          err instanceof GatewayError ? err : new GatewayError(String(err), 'no_provider')
+        if (model.id === primary.id) throw gatewayError
+        failures.push({ model, error: gatewayError })
+        continue
+      }
+      try {
+        this.assertBudget(model, request, budget, provider.hasKey)
+      } catch (err) {
+        const gatewayError =
+          err instanceof GatewayError
+            ? err
+            : new GatewayError(err instanceof Error ? err.message : String(err), 'spend_limit')
+        // A budget/config problem on a fallback must not kill the primary path.
+        if (model.id === primary.id || gatewayError.code === 'aborted') throw gatewayError
+        failures.push({ model, error: gatewayError })
+        continue
+      }
+
       if (estimated + maxTokens > model.contextWindow) {
-        throw new GatewayError(
-          `Conversation needs ~${estimated + maxTokens} tokens but ${model.id} has a ${model.contextWindow} token window. ` +
-            'Shorten the task or pick a model with a larger context window.',
-          'context_overflow',
-        )
+        failures.push({
+          model,
+          error: new GatewayError(
+            `Conversation needs ~${estimated + maxTokens} tokens but ${model.id} has a ${model.contextWindow} token window.`,
+            'context_overflow',
+          ),
+        })
+        addLargerWindowCandidates()
+        continue
       }
 
       const retries = this.options.maxRetries ?? 2
@@ -347,7 +410,6 @@ export class ModelGateway {
           })
           return
         } catch (err) {
-          lastError = err
           if (request.signal?.aborted) {
             throw new GatewayError('Request cancelled', 'aborted', false, provider.id)
           }
@@ -360,9 +422,8 @@ export class ModelGateway {
                   true,
                   provider.id,
                 )
-          if (gatewayError.code === 'spend_limit' || gatewayError.code === 'aborted') {
-            throw gatewayError
-          }
+          if (gatewayError.code === 'aborted') throw gatewayError
+          if (gatewayError.code === 'spend_limit' && model.id === primary.id) throw gatewayError
           if (attempt < retries && gatewayError.retryable) {
             const backoff =
               (this.options.retryDelayMs ?? DEFAULT_RETRY_DELAY) * Math.pow(2, attempt)
@@ -375,17 +436,29 @@ export class ModelGateway {
             detail: gatewayError.message.slice(0, 300),
             checkedAt: Date.now(),
           })
+          failures.push({ model, error: gatewayError })
+          if (gatewayError.code === 'context_overflow') addLargerWindowCandidates()
           break
         }
       }
     }
 
-    throw lastError instanceof GatewayError
-      ? lastError
-      : new GatewayError(
-          lastError instanceof Error ? lastError.message : 'All model candidates failed',
-          'provider_error',
-        )
+    if (!failures.length) {
+      throw new GatewayError('All model candidates failed', 'provider_error')
+    }
+    const primaryFailure = failures.find((failure) => failure.model.id === primary.id) ?? failures[0]!
+    // Surface the requested model's error. Reporting only the last fallback
+    // (often a dead local server) hid the real cause from the user.
+    if (failures.length === 1) throw primaryFailure.error
+    const details = failures
+      .filter((failure) => failure !== primaryFailure)
+      .map((failure) => `${failure.model.id}: ${failure.error.message.split('\n')[0]!.slice(0, 300)}`)
+    throw new GatewayError(
+      `${primaryFailure.error.message}\n\nFallback models also failed:\n- ${details.join('\n- ')}`,
+      primaryFailure.error.code,
+      false,
+      primaryFailure.error.providerId,
+    )
   }
 
   /** Convenience wrapper that collects a stream into a single result. */

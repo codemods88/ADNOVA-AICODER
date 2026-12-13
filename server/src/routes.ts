@@ -28,6 +28,7 @@ import {
   type ChatImage,
   type ProjectDataRecord,
   type ProviderConfig,
+  isChatModelName,
   isPrivateProviderUrl,
 } from '@adnova/core'
 
@@ -91,6 +92,30 @@ function safeJsonObject(value: string | null | undefined): Record<string, unknow
   }
 }
 
+/**
+ * Removes directories that contain no files after an import. ZIP archives
+ * often carry empty folder shells (including a leftover copy of the archive's
+ * root folder), which then confuse the agent about where the project lives.
+ */
+async function pruneEmptyDirectories(root: string): Promise<void> {
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === '.git' || entry.name === '.adnova') continue
+    const path = join(root, entry.name)
+    await pruneEmptyDirectories(path)
+    const remaining = await readdir(path).catch(() => ['keep'])
+    if (remaining.length === 0) await rm(path, { recursive: false, force: true }).catch(() => undefined)
+  }
+}
+
+/** Resolves to null when the promise does not settle in time. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([
+    promise.catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
+  ])
+}
+
 /** Fetches the real model catalog and turns connection failures into useful UI errors. */
 async function discoverProviderModels(config: ProviderConfig): Promise<string[]> {
   const provider = buildProvider(config)
@@ -100,7 +125,11 @@ async function discoverProviderModels(config: ProviderConfig): Promise<string[]>
   } catch (err) {
     throw new HttpError(502, `Model discovery failed: ${err instanceof Error ? err.message : String(err)}`)
   }
-  const models = [...new Set(discovered.map((name) => String(name).trim()).filter(Boolean))].slice(0, 1000)
+  const all = [...new Set(discovered.map((name) => String(name).trim()).filter(Boolean))].slice(0, 1000)
+  const chat = all.filter(isChatModelName)
+  // If a catalog uses names we do not recognise, keep everything rather than
+  // hiding a working model behind an over-eager filter.
+  const models = chat.length ? chat : all
   if (models.length) return models
   const health = await provider.health().catch(() => null)
   throw new HttpError(
@@ -447,6 +476,7 @@ export function createRoutes(app: App): Router {
       if (extracted.files.length === 0) {
         throw new HttpError(400, 'The archive contains no importable project files (only node_modules or empty entries)')
       }
+      await pruneEmptyDirectories(workspace.root)
       template = detectTemplateFromFiles(extracted.files)
       await writeFile(join(workspace.root, '.adnova-template'), `${template}\n`, 'utf8')
     } catch (err) {
@@ -1525,7 +1555,8 @@ export function createRoutes(app: App): Router {
     assertProviderAccess(ctx.user, ctx.params.id)
     const gateway = app.getGateway()
     const providerId = ctx.params.id
-    const model = gateway.listModels().find((m) => m.providerId === providerId)
+    const providerModels = gateway.listModels().filter((m) => m.providerId === providerId)
+    const model = providerModels.find((m) => isChatModelName(m.name)) ?? providerModels[0]
     if (!model) throw new HttpError(404, 'No model configured for this provider')
     const started = Date.now()
     try {
@@ -1644,19 +1675,28 @@ export function createRoutes(app: App): Router {
       // Import the real model list for keyed cloud providers and keyless local
       // servers alike. Existing custom pricing survives a refresh.
       try {
-        const discovered = await discoverProviderModels({
-          id,
-          kind,
-          label: String(body.label ?? id),
-          baseUrl,
-          apiKey: body.apiKey || existingConfig?.apiKey,
-          enabled: body.enabled ?? true,
-        })
-        const existing = new Map((existingConfig?.models ?? []).map((model) => [model.name, model]))
-        models = discovered.map((name) => existing.get(name) ?? { name })
+        // Saving must not hang on an unreachable host: discovery is an
+        // optimisation, and the provider still needs to be saveable so the
+        // owner can fix the key or endpoint and use the Test button.
+        const discovered = await withTimeout(
+          discoverProviderModels({
+            id,
+            kind,
+            label: String(body.label ?? id),
+            baseUrl,
+            apiKey: body.apiKey || existingConfig?.apiKey,
+            enabled: body.enabled ?? true,
+          }),
+          2500,
+        )
+        if (discovered?.length) {
+          const existing = new Map((existingConfig?.models ?? []).map((model) => [model.name, model]))
+          models = discovered.map((name) => existing.get(name) ?? { name })
+        } else if (existingConfig?.models?.length) {
+          models = existingConfig.models
+        }
       } catch {
-        // An unreachable provider must still be saveable so its owner can fix
-        // the key and use the Test button. Keep any catalog we already had.
+        // Keep any catalog we already had.
         if (existingConfig?.models?.length) models = existingConfig.models
       }
     }

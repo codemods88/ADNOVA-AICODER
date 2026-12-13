@@ -15,6 +15,24 @@ export function estimateMessagesTokens(
   return messages.reduce((sum, m) => sum + estimateTokens(m.content) + 4, 0)
 }
 
+/**
+ * Tool schemas are sent with every request and routinely cost 1–4k tokens.
+ * Ignoring them made the old context guard under-count badly, so they are part
+ * of the request estimate now.
+ */
+export function estimateToolsTokens(tools?: unknown[]): number {
+  if (!tools?.length) return 0
+  return tools.reduce<number>((sum, tool) => sum + estimateTokens(JSON.stringify(tool)) + 8, 0)
+}
+
+/** Full request size: conversation plus the tool schema block. */
+export function estimateRequestTokens(
+  messages: Array<{ content: string; role: string }>,
+  tools?: unknown[],
+): number {
+  return estimateMessagesTokens(messages) + estimateToolsTokens(tools)
+}
+
 /** Paid models with no usable price record $0 spend and bypass every budget. */
 export function unpricedPaidModels(models: ModelInfo[]): ModelInfo[] {
   return models.filter(

@@ -71,6 +71,7 @@ export function SettingsScreen({
     apiKey: '',
     free: false,
     models: PROVIDER_PRESETS[0]!.models,
+    contextOverrides: '',
   })
   const [integrations, setIntegrations] = useState<Integration[]>([])
   const [githubToken, setGithubToken] = useState('')
@@ -234,6 +235,7 @@ export function SettingsScreen({
       apiKey: '',
       free: false,
       models: preset.models,
+      contextOverrides: '',
     })
   }
 
@@ -279,6 +281,7 @@ export function SettingsScreen({
     event.preventDefault()
     setBusy(true)
     try {
+      const contextOverrides = parseContextOverrides(providerForm.contextOverrides)
       await api('/api/providers', {
         method: 'POST',
         body: {
@@ -292,7 +295,10 @@ export function SettingsScreen({
             .split(',')
             .map((model) => model.trim())
             .filter(Boolean)
-            .map((model) => ({ name: model })),
+            .map((model) => ({
+              name: model,
+              ...(contextOverrides[model] ? { contextWindow: contextOverrides[model] } : {}),
+            })),
         },
       })
       setProviderForm((current) => ({ ...current, apiKey: '' }))
@@ -320,6 +326,9 @@ export function SettingsScreen({
       apiKey: '',
       free: provider.models.every((model) => model.local),
       models: provider.models.map((model) => model.name).join(', '),
+      contextOverrides: provider.models
+        .map((model) => `${model.name}=${model.contextWindow}`)
+        .join('\n'),
     })
     providerFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
@@ -336,6 +345,7 @@ export function SettingsScreen({
       apiKey: '',
       free: false,
       models: preset.models,
+      contextOverrides: '',
     })
   }
 
@@ -727,10 +737,10 @@ export function SettingsScreen({
                       checked={providerForm.free}
                       onChange={(event) => setProviderForm({ ...providerForm, free: event.target.checked })}
                     />
-                    Free / self-hosted endpoint
+                    Free inference (no per-token cost)
                   </label>
                   <p className="hint">
-                    Enable for free APIs and private inference servers. Disable for metered cloud providers, then set model prices in Admin.
+                    Enable for free-tier cloud APIs and private inference servers. Disable for metered providers, then set model prices in Admin. The context window is configured separately below.
                   </p>
                 </div>
                 <div className="field">
@@ -746,6 +756,21 @@ export function SettingsScreen({
                   />
                   <p className="hint">
                     Every model listed here becomes selectable in the chat agent after saving. Leave this blank to discover models automatically.
+                  </p>
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="provider-context">Context window overrides (optional)</label>
+                  <textarea
+                    id="provider-context"
+                    className="input"
+                    rows={3}
+                    value={providerForm.contextOverrides}
+                    onChange={(e) => setProviderForm({ ...providerForm, contextOverrides: e.target.value })}
+                    placeholder={'model-name=128000\nanother-model=32768'}
+                    style={{ resize: 'vertical', fontFamily: 'monospace' }}
+                  />
+                  <p className="hint">
+                    One <code className="mono">model=window</code> per line. Set this when a cloud model's real context window differs from the default (128k for hosted APIs, 32k for local Ollama).
                   </p>
                 </div>
               </div>
@@ -794,4 +819,21 @@ export function SettingsScreen({
       </section>
     </div>
   )
+}
+
+/**
+ * Reads lines of the form `model-name=context-window` from the optional
+ * override box. Invalid lines are ignored so a typo cannot silently set a
+ * nonsense context size.
+ */
+function parseContextOverrides(text: string): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const line of text.split(/\r?\n/)) {
+    const separator = line.lastIndexOf('=')
+    if (separator < 1) continue
+    const name = line.slice(0, separator).trim()
+    const value = Number(line.slice(separator + 1).trim())
+    if (name && Number.isFinite(value) && value >= 1024) out[name] = Math.floor(value)
+  }
+  return out
 }

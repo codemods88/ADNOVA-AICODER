@@ -228,6 +228,7 @@ export type AgentEvent = AgentEventBase &
     | { type: 'run_paused'; reason: string }
     | { type: 'run_resumed' }
     | { type: 'usage'; usage: TokenUsage; costUsd: number; modelId: string }
+    | { type: 'context_compacted'; dropped: number; tokens: number; limit: number }
     | { type: 'task_started'; taskId: string; role: AgentRole; title: string }
     | { type: 'task_finished'; taskId: string; role: AgentRole; status: 'success' | 'failed' | 'cancelled'; summary: string }
     | {

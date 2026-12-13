@@ -27,7 +27,10 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-function makeGateway(script: Parameters<typeof MockProvider.prototype.push>[0][] = []) {
+function makeGateway(
+  script: Parameters<typeof MockProvider.prototype.push>[0][] = [],
+  contextWindow?: number,
+) {
   provider = new MockProvider('mock', script)
   const config = {
     id: 'mock',
@@ -35,7 +38,7 @@ function makeGateway(script: Parameters<typeof MockProvider.prototype.push>[0][]
     label: 'Mock',
     baseUrl: 'mock://local',
     enabled: true,
-    models: [{ name: 'mock-coder' }],
+    models: [{ name: 'mock-coder', ...(contextWindow ? { contextWindow } : {}) }],
   }
   gateway = new ModelGateway({
     models: defaultModelsFor(config),
@@ -443,8 +446,10 @@ describe('multi-agent orchestration', () => {
 
     expect(finished.status).toBe('success')
     expect(finished.subtasks[0]!.status).toBe('success')
-    expect(finished.subtasks[0]!.role).toBe('coding')
-    expect(finished.verification.verified).toBe(false)
+    // The coding attempt ends failed (its check never passed), so the
+    // orchestrator hands the subtask to the debugging agent, which fixes it.
+    expect(finished.subtasks[0]!.role).toBe('debugging')
+    expect(finished.verification.verified).toBe(true)
 
     const starts = events.filter(
       (event): event is Extract<AgentEvent, { type: 'task_started' }> => event.type === 'task_started',
@@ -455,7 +460,7 @@ describe('multi-agent orchestration', () => {
       (event): event is Extract<AgentEvent, { type: 'task_finished' }> =>
         event.type === 'task_finished' && event.taskId !== 'plan',
     )
-    expect(taskEnds.map((event) => event.status)).toEqual(['success'])
+    expect(taskEnds.map((event) => event.status)).toEqual(['failed', 'success'])
     // The fix message told the model about the verification failure.
     expect(
       provider.calls.some((call) =>
@@ -570,6 +575,49 @@ describe('multi-agent orchestration', () => {
     const finished = await waitForRun(orchestrator, run.id)
     expect(finished.subtasks).toHaveLength(1)
     expect(finished.subtasks[0]!.role).toBe('coding')
+  })
+})
+
+describe('context compaction', () => {
+  test('keeps a long run inside a small window instead of failing', async () => {
+    const dir = join(root, 'compact')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'big.txt'), 'x'.repeat(6000))
+    const readCall = (id: string) => ({
+      id,
+      type: 'function' as const,
+      function: { name: 'read_file', arguments: JSON.stringify({ path: 'big.txt' }) },
+    })
+    const script = [
+      ...Array.from({ length: 8 }, (_, index) => ({ toolCalls: [readCall(`r${index}`)] })),
+      { text: 'Read big.txt enough times to finish' },
+    ]
+    const events: AgentEvent[] = []
+    const bus = new EventBus()
+    bus.subscribe((event) => events.push(event))
+    const gateway = makeGateway(script, 12000)
+    const run = new AgentRun({
+      role: 'coding',
+      task: 'Inspect big.txt',
+      workspace: dir,
+      gateway,
+      runner: new LocalCommandRunner({ cwd: dir }),
+      bus,
+      autoApprove: true,
+      verify: false,
+    })
+
+    const result = await run.run()
+    expect(result.status).toBe('success')
+    expect(result.summary).toContain('Read big.txt enough times')
+    // Older tool output was dropped so the request never overflowed.
+    expect(events.some((event) => event.type === 'context_compacted')).toBe(true)
+    expect(provider.calls.length).toBeGreaterThanOrEqual(8)
+    expect(
+      provider.calls.some((call) =>
+        call.messages.some((message) => message.content.includes('Context compacted')),
+      ),
+    ).toBe(true)
   })
 })
 
@@ -695,12 +743,14 @@ describe('automatic verification', () => {
     })
 
     const result = await run.run()
-    expect(result.status).toBe('success')
-    expect(result.summary).toContain('bun run typecheck failed')
+    expect(result.status).toBe('failed')
+    expect(result.summary).toContain('not complete')
+    expect(result.summary).toContain('typecheck')
+    expect(result.summary).toContain('fixed.txt is missing')
     expect(result.verification.verified).toBe(false)
     const finished = events.filter((event) => event.type === 'run_finished')
     expect(finished).toHaveLength(1)
-    expect((finished[0] as { status: string }).status).toBe('success')
+    expect((finished[0] as { status: string }).status).toBe('failed')
     expect((finished[0] as { verified: boolean }).verified).toBe(false)
   })
 
@@ -775,8 +825,9 @@ describe('automatic verification', () => {
     })
 
     const result = await run.run()
-    expect(result.status).toBe('success')
-    expect(result.summary).toContain('bun run test failed')
+    expect(result.status).toBe('failed')
+    expect(result.summary).toContain('not complete')
+    expect(result.summary).toContain('test')
     expect(result.verification.verified).toBe(false)
     expect(result.verification.checks).toContain('test')
 

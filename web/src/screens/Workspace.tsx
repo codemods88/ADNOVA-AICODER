@@ -352,6 +352,13 @@ export function WorkspaceScreen({
       } else if (type === 'run_resumed') {
         setStatus('running')
         addActivity({ kind: 'info', label: 'Resumed', icon: 'info' })
+      } else if (type === 'context_compacted') {
+        addActivity({
+          kind: 'info',
+          label: 'Context compacted',
+          detail: `${String(event.dropped)} older step(s) trimmed to fit ${Math.round(Number(event.limit) / 1000)}k tokens`,
+          icon: 'think',
+        })
       } else if (type === 'task_started') {
         addActivity({
           kind: 'info',

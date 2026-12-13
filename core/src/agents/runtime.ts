@@ -16,7 +16,12 @@ import { ToolRegistry, toolDefinitions } from '../tools'
 import type { PreviewCaptureHook, ToolRequest } from '../tools'
 import { EventBus, roleDescriptor } from './roles'
 import type { AgentEvent, AgentRole } from './roles'
-import { EMPTY_USAGE, addUsage } from '../pricing'
+import {
+  EMPTY_USAGE,
+  addUsage,
+  estimateMessagesTokens,
+  estimateToolsTokens,
+} from '../pricing'
 import { detectVerifyCommands, runVerification } from '../verify'
 import type { VerifyCheck, VerifyOutcome } from '../verify'
 import { randomUUID } from 'node:crypto'
@@ -282,7 +287,7 @@ export class AgentRun {
     const maxSteps =
       this.options.maxSteps && this.options.maxSteps > 0 ? this.options.maxSteps : Number.POSITIVE_INFINITY
     const initialImages = seesImages ? this.options.images : undefined
-    const messages: ChatMessage[] = [
+    let messages: ChatMessage[] = [
       {
         role: 'system',
         content: `${descriptor.systemPrompt}\n\nWorkspace root: ${this.options.workspace}\nAll file paths must be relative to the workspace root.`,
@@ -315,6 +320,8 @@ export class AgentRun {
     /** Tracks commands that repeatedly fail so the agent stops retrying them. */
     const failedCommands = new Map<string, number>()
     const MAX_FAILED_COMMANDS = 2
+    /** Files the run has already changed, kept in the compaction summary. */
+    const editedFiles = new Set<string>()
     this.status = 'running'
     this.emit({ type: 'run_started', role: this.options.role, task: this.options.task, modelId })
 
@@ -338,6 +345,21 @@ export class AgentRun {
         const calls: ToolCall[] = []
         let stepUsage: TokenUsage | undefined
         let stepModel = modelId
+        // Keep the request inside the model's window before every call. Long
+        // runs used to grow until the provider rejected the conversation
+        // mid-task, which killed the run during precisely the hard parts.
+        const requestBudget = Math.max(1200, Math.floor(model.contextWindow * 0.6))
+        const compacted = compactMessages(messages, requestBudget, tools, [...editedFiles])
+        if (compacted !== messages) {
+          const dropped = Math.max(0, messages.length - compacted.length)
+          messages = compacted
+          this.emit({
+            type: 'context_compacted',
+            dropped,
+            tokens: estimateMessagesTokens(messages) + estimateToolsTokens(tools),
+            limit: model.contextWindow,
+          })
+        }
         for await (const chunk of this.options.gateway.stream({
           model: this.options.model,
           messages,
@@ -448,6 +470,8 @@ export class AgentRun {
             )
           ) {
             edited = true
+            const changedPath = String(args.path ?? args.to ?? args.from ?? '').trim()
+            if (changedPath) editedFiles.add(changedPath)
           }
           if (outcome.visual) {
             visualChanges.push(
@@ -523,15 +547,45 @@ export class AgentRun {
       }
 
       if (verificationFailure !== null) {
-        // Verification failures are advisory: they do not fail the run. The
-        // agent's task completion is what matters; verification status is
-        // reported separately so the user can see what passed or failed.
+        // A failing project check is not a success. The agent already had its
+        // repair round; ending with "success" here told the user the work was
+        // done while the typecheck/test/build was still broken.
         verifiedChecks = failedChecks
+        const failedLabels = failedChecks.map((check) => check.plan.label)
+        const checkNames = failedLabels.length ? failedLabels.join(' and ') : 'project'
+        const summary =
+          `The task is not complete: the ${checkNames} check${failedLabels.length === 1 ? '' : 's'} ` +
+          `${failedLabels.length === 1 ? 'still fails' : 'still fail'} after ${maxVerifyRounds} repair attempt${maxVerifyRounds === 1 ? '' : 's'}.\n\n` +
+          `${verificationFailure.slice(0, 4000)}` +
+          (finalText ? `\n\nLast agent message:\n${finalText}` : '')
+        this.status = 'failed'
+        this.completed = true
         this.emit({
           type: 'error',
           message: `Verification failed (${failedChecks.map((check) => check.plan.command).join(', ')}): ${verificationFailure.slice(0, 2000)}`,
-          fatal: false,
+          fatal: true,
         })
+        if (this.options.emitRunFinished !== false) {
+          this.emit({
+            type: 'run_finished',
+            status: 'failed',
+            summary,
+            verified: false,
+            checks: failedLabels,
+          })
+        }
+        return {
+          runId: this.id,
+          status: 'failed',
+          summary,
+          usage,
+          costUsd,
+          modelId,
+          messages,
+          verification: { verified: false, checks: failedLabels },
+          denied: this.denied,
+          providerFailed: this.providerFailed,
+        }
       }
 
       const verification: VerificationSummary = {
@@ -622,6 +676,106 @@ class AbortError extends Error {
     super('Aborted')
     this.name = 'AbortError'
   }
+}
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, Math.max(0, maxChars - 48))}\n…[truncated to fit the model context window]`
+}
+
+/**
+ * Fits the conversation into the model's window without losing the task.
+ *
+ * Keeps the system prompt, the original request and the newest steps, and
+ * replaces the middle of a long run with a short note. Tool results are the
+ * bulk of the history, and the workspace on disk already holds their effects.
+ */
+export function compactMessages(
+  messages: ChatMessage[],
+  budgetTokens: number,
+  tools: ToolDefinition[] = [],
+  editedFiles: string[] = [],
+): ChatMessage[] {
+  const available = Math.max(1200, budgetTokens - estimateToolsTokens(tools))
+  if (estimateMessagesTokens(messages) <= available) return messages
+
+  const headLimit = Math.max(400, Math.floor(available * 0.28))
+  const head: ChatMessage[] = []
+  let consumed = 0
+  if (messages[0]?.role === 'system') {
+    // The operating rules are never trimmed: dropping them turns the agent
+    // into an unconstrained chat model.
+    head.push({ ...messages[0] })
+    consumed = 1
+  }
+  if (messages[consumed]?.role === 'user') {
+    head.push({
+      ...messages[consumed]!,
+      content: truncateText(messages[consumed]!.content, headLimit * 4),
+    })
+    consumed += 1
+  }
+  const headCount = consumed
+  if (messages.length <= headCount) return shrinkMessages(head, available)
+  const headTokens = estimateMessagesTokens(head)
+  const tailBudget = Math.max(600, available - headTokens)
+
+  let start = messages.length - 1
+  let tailTokens = estimateMessagesTokens([messages[start]!])
+  while (start > headCount) {
+    const previous = messages[start - 1]!
+    const previousTokens = estimateMessagesTokens([previous])
+    if (tailTokens + previousTokens > tailBudget) break
+    start -= 1
+    tailTokens += previousTokens
+  }
+  // A tool result without its assistant tool_calls is rejected by providers,
+  // so include the assistant message that issued the calls.
+  while (start > headCount && messages[start]!.role === 'tool') start -= 1
+
+  const tail = messages.slice(start)
+  const dropped = Math.max(0, start - headCount)
+  const compacted: ChatMessage[] = [...head]
+  if (dropped > 0) {
+    const changed = [...new Set(editedFiles)].slice(-20)
+    compacted.push({
+      role: 'user',
+      content: [
+        `Context compacted: ${dropped} earlier message(s) were removed so the conversation fits the model's token window.`,
+        changed.length ? `Files already written or changed: ${changed.join(', ')}.` : '',
+        'Those changes are already on disk. Do not repeat completed work. Re-read a file only if you need its exact contents, then continue with what remains.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    })
+  }
+  compacted.push(...tail)
+  return shrinkMessages(compacted, available)
+}
+
+/** Last resort: halve the largest text block until the request fits. */
+function shrinkMessages(messages: ChatMessage[], budgetTokens: number): ChatMessage[] {
+  const out = messages.map((message) => ({ ...message }))
+  for (let round = 0; round < 16; round++) {
+    if (estimateMessagesTokens(out) <= budgetTokens) return out
+    let largest = -1
+    let largestChars = 0
+    for (let index = 0; index < out.length; index++) {
+      const message = out[index]!
+      if (message.role === 'system') continue
+      const size = message.content?.length ?? 0
+      if (size > largestChars) {
+        largest = index
+        largestChars = size
+      }
+    }
+    if (largest < 0 || largestChars < 400) break
+    out[largest] = {
+      ...out[largest]!,
+      content: truncateText(out[largest]!.content, Math.max(200, Math.floor(largestChars / 2))),
+    }
+  }
+  return out
 }
 
 function parseArgs(raw: string): Record<string, unknown> {

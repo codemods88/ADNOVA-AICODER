@@ -134,6 +134,22 @@ async function throwForStatus(response: Response, providerId: string): Promise<v
   if (response.ok) return
   const text = await response.text().catch(() => '')
   const detail = text.slice(0, 600)
+  // Providers report an oversized conversation as HTTP 400/413 with a message
+  // rather than a machine-readable code. Recognise it so the gateway can move
+  // to a model with a larger window instead of failing the run outright.
+  if (
+    (response.status === 400 || response.status === 413) &&
+    /context (length|window)|maximum context|too many tokens|token limit|prompt is too long|input is too long|exceeds? the (maximum|model)/i.test(
+      detail,
+    )
+  ) {
+    throw new GatewayError(
+      `${providerId}: the request exceeded this model's context window. ${detail}`,
+      'context_overflow',
+      false,
+      providerId,
+    )
+  }
   if (response.status === 429) {
     throw new GatewayError(
       `${providerId}: rate limited (429). ${detail}`,
@@ -766,6 +782,19 @@ export function isPrivateProviderUrl(baseUrl: string): boolean {
   }
 }
 
+/**
+ * Model catalogs mix chat models with embeddings, rerankers, safety filters
+ * and base-completion checkpoints. The last group cannot hold a conversation,
+ * so listing them in the chat picker only produces failed runs.
+ */
+export function isChatModelName(name: string): boolean {
+  return (
+    !/(embed|embedding|rerank|ranker|classifier|classification|moderation|guard|safety|pii|gliner|detector|ocr|whisper|speech|tts|asr|stable-diffusion|flux|dall-e|clip|bge-|voyage-|text-embedding)/i.test(
+      name,
+    ) && !/(^|[/_-])starcoder/i.test(name)
+  )
+}
+
 export function defaultModelsFor(provider: ProviderConfig): ModelInfo[] {
   const entries = provider.models?.length
     ? provider.models
@@ -783,7 +812,9 @@ export function defaultModelsFor(provider: ProviderConfig): ModelInfo[] {
       providerId: provider.id,
       name: entry.name,
       label: entry.label ?? `${entry.name} (${provider.label})`,
-      contextWindow: entry.contextWindow ?? (local ? 32768 : 128000),
+      // Context size follows the endpoint, not the billing flag: a cloud
+      // provider marked "free" (a free tier) still has a large cloud window.
+      contextWindow: entry.contextWindow ?? (providerLocal ? 32768 : 128000),
       inputPerMTokens: entry.inputPerMTokens ?? 0,
       outputPerMTokens: entry.outputPerMTokens ?? 0,
       local,
@@ -791,9 +822,11 @@ export function defaultModelsFor(provider: ProviderConfig): ModelInfo[] {
       supportsVision: entry.supportsVision ?? modelSupportsVision(entry.name),
       note:
         entry.note ??
-        (local
+        (providerLocal
           ? 'Local inference — no per-token cost'
-          : 'Paid provider — disabled until a spending limit is set'),
+          : local
+            ? 'Free endpoint — no per-token cost'
+            : 'Paid provider — disabled until a spending limit is set'),
     }
   })
 }

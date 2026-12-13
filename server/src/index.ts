@@ -8,6 +8,8 @@ import {
   SecretBox,
   buildProvider,
   defaultModelsFor,
+  isChatModelName,
+  isPrivateProviderUrl,
   loadConfig,
   seedProviderConfigs,
   type AgentEvent,
@@ -137,11 +139,39 @@ async function main() {
     // it first when its provider fails.
     const configuredFallback = db
       .get<{ value: string }>('SELECT value FROM settings WHERE key = ?', 'fallback_model')?.value
+    const toolsModels = models.filter((model) => model.supportsTools)
     for (const model of models) {
       const chain: string[] = []
-      if (configuredFallback && configuredFallback !== model.id) chain.push(configuredFallback)
-      for (const local of models.filter((m) => m.providerId === 'ollama' && m.id !== model.id)) {
-        if (!chain.includes(local.id)) chain.push(local.id)
+      const push = (id?: string) => {
+        if (id && id !== model.id && !chain.includes(id)) chain.push(id)
+      }
+      push(configuredFallback)
+      // Same provider first: same account, same price, usually the closest
+      // match. Two is enough: a provider-wide outage should move on quickly.
+      for (const alt of toolsModels
+        .filter((entry) => entry.providerId === model.providerId)
+        .sort((a, b) => b.contextWindow - a.contextWindow)
+        .slice(0, 2)) {
+        push(alt.id)
+      }
+      // Then one model per other provider, free local endpoints first, and the
+      // largest window of each. Without this a single dead provider took the
+      // whole run down even though a healthy one was configured.
+      const othersByProvider = new Map<string, ModelInfo[]>()
+      for (const alt of toolsModels) {
+        if (alt.id === model.id || alt.providerId === model.providerId) continue
+        const list = othersByProvider.get(alt.providerId) ?? []
+        list.push(alt)
+        othersByProvider.set(alt.providerId, list)
+      }
+      const providerOrder = [...othersByProvider.keys()].sort(
+        (a, b) => Number(b === 'ollama') - Number(a === 'ollama') || a.localeCompare(b),
+      )
+      for (const providerId of providerOrder) {
+        const best = othersByProvider
+          .get(providerId)!
+          .sort((a, b) => b.contextWindow - a.contextWindow)[0]
+        push(best?.id)
       }
       if (chain.length) fallbacks[model.id] = chain
     }
@@ -177,6 +207,17 @@ async function main() {
       } catch {
         stored = []
       }
+      // Catalogs imported before non-chat models were filtered still list
+      // embeddings, rerankers and safety classifiers. Hide them from the chat
+      // picker; keep everything if the provider somehow only has those.
+      const chatModels = stored.filter((model) => isChatModelName(model.name))
+      if (chatModels.length) stored = chatModels
+      // Cloud providers saved before context size was decoupled from the
+      // free/self-hosted flag carry the 32k local default. Repair them so a
+      // free-tier cloud model is not treated as a small local window.
+      const cloudEndpoint =
+        (row.kind === 'openai' || row.kind === 'anthropic') &&
+        !isPrivateProviderUrl(row.base_url)
       const providerConfig: ProviderConfig = {
         id: row.id,
         kind: row.kind as ProviderConfig['kind'],
@@ -187,7 +228,8 @@ async function main() {
         models: stored.map((m) => ({
           name: m.name,
           label: m.label,
-          contextWindow: m.contextWindow,
+          contextWindow:
+            cloudEndpoint && m.contextWindow === 32768 ? undefined : m.contextWindow,
           inputPerMTokens: m.inputPerMTokens,
           outputPerMTokens: m.outputPerMTokens,
           supportsTools: m.supportsTools,
@@ -598,6 +640,20 @@ async function main() {
       console.error('[adnova] failed to persist agent event', err)
     }
     publish(event)
+
+    // Keep the stored run status in step with the live orchestrator. It was
+    // only written at the end, so the admin view showed "planning" for a run
+    // that had been working for minutes.
+    if (event.type === 'task_started' && event.taskId !== 'plan') {
+      db.run(
+        "UPDATE agent_runs SET status = 'running' WHERE id = ? AND status IN ('planning', 'paused')",
+        event.runId,
+      )
+    } else if (event.type === 'run_paused') {
+      db.run("UPDATE agent_runs SET status = 'paused' WHERE id = ? AND status IN ('planning', 'running')", event.runId)
+    } else if (event.type === 'run_resumed') {
+      db.run("UPDATE agent_runs SET status = 'running' WHERE id = ? AND status = 'paused'", event.runId)
+    }
 
     if (event.type === 'run_finished') {
       const run = orchestrator.getRun(event.runId)
