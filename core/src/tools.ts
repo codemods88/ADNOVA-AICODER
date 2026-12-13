@@ -85,6 +85,27 @@ function isInstallCommand(command: string): boolean {
   )
 }
 
+/**
+ * Checks for unmatched quotes in a shell command. Returns the offending
+ * quote character, or null when quotes are balanced.
+ */
+function unmatchedQuote(command: string): string | null {
+  let inSingle = false
+  let inDouble = false
+  let escaped = false
+  for (const ch of command) {
+    if (escaped) { escaped = false; continue }
+    if (ch === '\\') { escaped = true; continue }
+    if (inSingle) { if (ch === "'") inSingle = false }
+    else if (inDouble) { if (ch === '"') inDouble = false }
+    else if (ch === "'") { inSingle = true }
+    else if (ch === '"') { inDouble = true }
+  }
+  if (inSingle) return "'"
+  if (inDouble) return '"'
+  return null
+}
+
 
 export interface ToolRequest {
   runId?: string
@@ -547,10 +568,19 @@ export class ToolRegistry {
         }
         const fileProblem = validateCommandFileRefs(command, host.workspace)
         if (fileProblem) preflight.push(fileProblem)
+        const quoteProblem = unmatchedQuote(command)
+        if (quoteProblem) {
+          preflight.push(
+            `Shell quoting error: unmatched ${quoteProblem} in command. Every opening quote must have a matching closing quote. Rewrite the command with balanced quotes.`
+          )
+        }
         if (preflight.length) {
           return {
             ok: false,
-            output: `Pre-flight check failed:\n${preflight.join('\n')}`,
+            output:
+              'Pre-flight check failed — fix these issues before running the command:\n' +
+              preflight.map((p) => `  • ${p}`).join('\n') +
+              '\n\nDo not retry the same command. Create missing files, fix quoting, or choose a different approach.',
           }
         }
 
@@ -566,9 +596,15 @@ export class ToolRegistry {
         ]
           .filter(Boolean)
           .join('\n')
+        let output = `exit=${result.exitCode}${result.timedOut ? ' (timed out)' : ''}\n${body || '(no output)'}`
+        // Add a helpful hint for common bash syntax errors so the agent can
+        // self-correct instead of retrying the same broken command.
+        if (result.exitCode === 2 && result.stderr && /unexpected EOF|syntax error|unexpected end of file/i.test(result.stderr)) {
+          output += '\n\nHint: This usually means unmatched quotes in the command. Every opening quote needs a matching closing quote. Rewrite the command with balanced quotes.'
+        }
         return {
           ok: result.exitCode === 0,
-          output: `exit=${result.exitCode}${result.timedOut ? ' (timed out)' : ''}\n${body || '(no output)'}`,
+          output,
         }
       }
 

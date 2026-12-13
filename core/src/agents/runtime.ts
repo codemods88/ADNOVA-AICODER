@@ -41,6 +41,8 @@ export interface AgentRunOptions {
   registry?: ToolRegistry
   /** Automatically approve every tool call without asking the user. */
   autoApprove?: boolean
+  /** Root directory of the AD NOVA installation, for self-review and self-edit tools. */
+  adnovaRoot?: string
   taskId?: string
   /** Publish events under this run id (used by the orchestrator). */
   eventRunId?: string
@@ -435,6 +437,7 @@ export class AgentRun {
             askUser: this.askUser,
             remember: this.options.remember,
             clearMemory: this.options.clearMemory,
+            adnovaRoot: this.options.adnovaRoot,
           })
           const durationMs = Date.now() - started
           if (outcome.denied) this.denied = true
