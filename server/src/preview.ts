@@ -43,6 +43,12 @@ export class PreviewManager {
   private staticServers = new Map<string, ReturnType<typeof Bun.serve>>()
   /** Secret values to mask in dev-server logs, per project. */
   private redactions = new Map<string, string[]>()
+  /**
+   * Projects whose dev server was stopped on purpose. Their exit must not be
+   * mistaken for a crash and replaced with a static fallback — otherwise
+   * "Stop preview" would leave a server answering on the old port/token.
+   */
+  private stoppedByUser = new Set<string>()
 
   constructor(
     private workspaces: WorkspaceManager,
@@ -77,6 +83,7 @@ export class PreviewManager {
     const existing = this.sessions.get(projectId)
     if (existing && existing.status === 'running') return existing
     await this.stop(projectId)
+    this.stoppedByUser.delete(projectId)
 
     const workspace = this.workspaces.rootFor(projectId)
     const port = await freePort()
@@ -149,6 +156,9 @@ export class PreviewManager {
       let exitedWith: number | null = null
       void proc.exited.then(async (code) => {
         exitedWith = code
+        // A deliberate stop is not a crash: never revive the preview as a
+        // static fallback, or the old port and token would keep working.
+        if (this.stoppedByUser.has(projectId)) return
         const current = this.sessions.get(projectId)
         if (current && current.status === 'running') {
           current.status = code === 0 ? 'stopped' : 'failed'
@@ -212,22 +222,53 @@ export class PreviewManager {
     }
   }
 
-  async stop(projectId: string): Promise<void> {
-    const proc = this.processes.get(projectId)
-    if (proc) {
+  /**
+   * Stops a dev server and every child it spawned. `bun run dev` launches
+   * npm/vite under a second process; on Windows only the direct child dies
+   * with proc.kill(), leaving the real server bound to the preview port.
+   */
+  private killProcessTree(proc: ReturnType<typeof Bun.spawn>): void {
+    if (process.platform === 'win32' && proc.pid) {
+      const taskkill = `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\taskkill.exe`
       try {
-        proc.kill('SIGTERM')
-        setTimeout(() => {
-          try {
-            proc.kill('SIGKILL')
-          } catch {
-            /* already gone */
-          }
-        }, 1500)
+        Bun.spawnSync([taskkill, '/pid', String(proc.pid), '/T', '/F'], {
+          stdout: 'ignore',
+          stderr: 'ignore',
+        })
+        return
+      } catch {
+        /* fall back to proc.kill below */
+      }
+    }
+    try {
+      proc.kill('SIGTERM')
+    } catch {
+      return
+    }
+    setTimeout(() => {
+      try {
+        proc.kill('SIGKILL')
       } catch {
         /* already gone */
       }
+    }, 1500)
+  }
+
+  async stop(projectId: string): Promise<void> {
+    // Mark first: the exit handler treats this as deliberate and will not
+    // replace the preview with a static fallback.
+    this.stoppedByUser.add(projectId)
+    const session = this.sessions.get(projectId)
+    if (session) session.status = 'stopped'
+    const proc = this.processes.get(projectId)
+    if (proc) {
       this.processes.delete(projectId)
+      this.killProcessTree(proc)
+      try {
+        await Promise.race([proc.exited, new Promise((resolve) => setTimeout(resolve, 1500))])
+      } catch {
+        /* process already gone */
+      }
     }
     const server = this.staticServers.get(projectId)
     if (server) {
@@ -235,10 +276,7 @@ export class PreviewManager {
       this.staticServers.delete(projectId)
     }
     this.redactions.delete(projectId)
-    const state = this.sessions.get(projectId)
-    if (state && state.status !== 'failed') {
-      state.status = 'stopped'
-    }
+    if (session) session.status = 'stopped'
   }
 
   async restart(projectId: string): Promise<PreviewState> {
