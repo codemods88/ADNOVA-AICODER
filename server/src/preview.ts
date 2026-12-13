@@ -1,7 +1,7 @@
 import type { ServerWebSocket } from 'bun'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { augmentPath, redactSecrets, scrubEnv } from '@adnova/core'
 import type { WorkspaceManager } from './workspace'
@@ -615,6 +615,33 @@ function scriptReferencesMissingFiles(script: string, root: string): { missing: 
   return missing.length ? { missing } : null
 }
 
+/**
+ * When a dev script references a file that doesn't exist, try to auto-correct
+ * it to a likely real path (e.g. "server/index.ts" → "server/src/index.ts") by
+ * inserting a "src/" segment. Persists the fix to package.json so the preview
+ * can start without manual editing.
+ */
+async function autoCorrectDevScript(root: string, pkg: { scripts?: Record<string, string> }, missing: string[]): Promise<string[]> {
+  const corrected: string[] = []
+  for (const file of missing) {
+    const parts = file.split('/')
+    // Try inserting "src/" before the final segment: server/index.ts → server/src/index.ts
+    if (parts.length >= 2) {
+      const candidate = [...parts.slice(0, -1), 'src', parts[parts.length - 1]].join('/')
+      if (existsSync(join(root, candidate))) {
+        for (const [name, script] of Object.entries(pkg.scripts ?? {})) {
+          if (script.includes(file)) {
+            pkg.scripts![name] = script.split(file).join(candidate)
+          }
+        }
+        await writeFile(join(root, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
+        corrected.push(`${file} → ${candidate}`)
+      }
+    }
+  }
+  return corrected
+}
+
 async function detectCommand(
   root: string,
 ): Promise<{ kind: 'static' | 'script' | 'none'; description: string; argv?: string[]; error?: string }> {
@@ -630,6 +657,33 @@ async function detectCommand(
           // The script cannot possibly start; failing fast with the exact
           // missing paths beats spawning a doomed process (and beats silently
           // serving the template page instead of the real app).
+          // Try to auto-correct missing paths (e.g. "server/index.ts" → "server/src/index.ts")
+          const corrected = await autoCorrectDevScript(root, pkg, broken.missing)
+          if (corrected.length > 0) {
+            // Re-read package.json and re-detect with the corrected dev script.
+            const pkg2 = JSON.parse(await readFile(pkgPath, 'utf8'))
+            const script2 = pkg2.scripts?.dev ? 'dev' : pkg2.scripts?.start ? 'start' : null
+            if (script2) {
+              const command2 = String(pkg2.scripts[script2])
+              const broken2 = scriptReferencesMissingFiles(command2, root)
+              if (!broken2) {
+                const manager = existsSync(join(root, 'bun.lock')) || existsSync(join(root, 'bun.lockb'))
+                  ? 'bun'
+                  : existsSync(join(root, 'pnpm-lock.yaml'))
+                    ? 'pnpm'
+                    : existsSync(join(root, 'yarn.lock'))
+                      ? 'yarn'
+                      : existsSync(join(root, 'package-lock.json'))
+                        ? 'npm'
+                        : 'bun'
+                return {
+                  kind: 'script',
+                  description: `auto-corrected ${corrected.join(', ')}; ${manager} run ${script2}`,
+                  argv: [resolveManager(manager), 'run', script2],
+                }
+              }
+            }
+          }
           return {
             kind: 'none',
             description: `dev script references missing files`,
