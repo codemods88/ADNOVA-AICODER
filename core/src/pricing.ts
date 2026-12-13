@@ -10,9 +10,17 @@ export function estimateTokens(text: string): number {
 }
 
 export function estimateMessagesTokens(
-  messages: Array<{ content: string; role: string }>,
+  messages: Array<{ content: string; role: string; tool_calls?: unknown[] }>,
 ): number {
-  return messages.reduce((sum, m) => sum + estimateTokens(m.content) + 4, 0)
+  return messages.reduce(
+    (sum, m) =>
+      sum +
+      estimateTokens(m.content) +
+      // Tool arguments can carry an entire file, so they are not negligible.
+      (m.tool_calls?.length ? estimateTokens(JSON.stringify(m.tool_calls)) : 0) +
+      4,
+    0,
+  )
 }
 
 /**
@@ -27,7 +35,7 @@ export function estimateToolsTokens(tools?: unknown[]): number {
 
 /** Full request size: conversation plus the tool schema block. */
 export function estimateRequestTokens(
-  messages: Array<{ content: string; role: string }>,
+  messages: Array<{ content: string; role: string; tool_calls?: unknown[] }>,
   tools?: unknown[],
 ): number {
   return estimateMessagesTokens(messages) + estimateToolsTokens(tools)
