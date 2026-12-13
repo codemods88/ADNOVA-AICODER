@@ -13,6 +13,10 @@
  * It detects the OS and uses the system package manager where possible, with
  * a self-contained @sparticuz/chromium fallback for hosts without root or
  * without Chromium in their repositories.
+ *
+ * Chromium is installed first because the preview and element-picker features
+ * depend on it. Without Chromium, element screenshots are disabled but the
+ * rest of AD NOVA still works.
  */
 
 import { mkdir, rm } from 'node:fs/promises'
@@ -154,19 +158,74 @@ async function ensureChromium(): Promise<string | null> {
   if (isDebian) {
     console.log('Installing Chromium via apt ...')
     await run(['apt-get', 'update'], { sudo: true })
-    await run(['apt-get', 'install', '-y', 'chromium'], { sudo: true })
+    // Chromium needs these shared libraries for headless operation:
+    // libnss3, libnspr4, libatk1.0-0, libatk-bridge2.0-0, libcups2, libdrm2,
+    // libxkbcommon0, libxcomposite1, libxdamage1, libxfixes3, libpango-1.0-0,
+    // libgbm1, libasound2. fonts-liberation ensures readable text rendering.
+    await run([
+      'apt-get', 'install', '-y',
+      'chromium',
+      'libnss3',
+      'libnspr4',
+      'libatk1.0-0',
+      'libatk-bridge2.0-0',
+      'libcups2',
+      'libdrm2',
+      'libxkbcommon0',
+      'libxcomposite1',
+      'libxdamage1',
+      'libxfixes3',
+      'libpango-1.0-0',
+      'libgbm1',
+      'libasound2',
+      'fonts-liberation',
+    ], { sudo: true })
     const found = (await which('chromium')) ?? (await which('chromium-browser'))
     return found ?? null
   }
   if (isRhel) {
     console.log('Installing Chromium via dnf/yum ...')
     const pm = (await which('dnf')) ? 'dnf' : 'yum'
-    await run([pm, 'install', '-y', 'chromium'], { sudo: true })
+    await run([
+      pm, 'install', '-y',
+      'chromium',
+      'nss',
+      'nspr',
+      'atk',
+      'atk-bridge',
+      'cups-libs',
+      'libdrm',
+      'libxkbcommon',
+      'libxcomposite',
+      'libXdamage',
+      'libXfixes',
+      'pango',
+      'gbm',
+      'alsa-lib',
+      'liberation-fonts',
+    ], { sudo: true })
     return await which('chromium')
   }
   if (isArch) {
     console.log('Installing Chromium via pacman ...')
-    await run(['pacman', '-S', '--noconfirm', 'chromium'], { sudo: true })
+    await run([
+      'pacman', '-S', '--noconfirm',
+      'chromium',
+      'nss',
+      'nspr',
+      'atk',
+      'at-spi2-atk',
+      'libcups',
+      'libdrm',
+      'libxkbcommon',
+      'libxcomposite',
+      'libxdamage',
+      'libxfixes',
+      'pango',
+      'gbm',
+      'alsa-lib',
+      'ttf-liberation',
+    ], { sudo: true })
     return await which('chromium')
   }
   if (isMac) {
@@ -212,17 +271,24 @@ async function ensureChromium(): Promise<string | null> {
  * ----------------------------------------------------------------------- */
 
 async function main(): Promise<void> {
+  const chromium = await ensureChromium()
   await ensureBun()
   await ensureNode()
-  const chromium = await ensureChromium()
 
   console.log('')
   console.log('=================================================================')
   console.log('System dependencies installed.')
+  console.log('')
   if (chromium) {
-    console.log(`Chromium: ${chromium}`)
-    console.log('Set ADNOVA_CHROME_PATH if the server does not find it automatically.')
+    console.log(`[OK] Chromium: ${chromium}`)
+    console.log('    Preview screenshots, console audit and element picking will work.')
+  } else {
+    console.log('[WARN] Chromium: not installed')
+    console.log('    Element screenshots will be disabled; set ADNOVA_CHROME_PATH to enable.')
   }
+  console.log(`[OK] Bun: ${await which('bun') ?? 'not found'}`)
+  console.log(`[OK] Node.js: ${await which('node') ?? 'not found'}`)
+  console.log(`[OK] npm: ${await which('npm') ?? 'not found'}`)
   console.log('')
   console.log('Then deploy AD NOVA:')
   console.log('  git pull origin main')
