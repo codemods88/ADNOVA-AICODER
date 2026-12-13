@@ -1098,7 +1098,19 @@ export function createRoutes(app: App): Router {
      */
     let modelContextWindow = 0
     try {
-      modelContextWindow = Number(app.getGateway().getModel(selectedModel)?.contextWindow ?? 0)
+      const model = app.getGateway().getModel(selectedModel)
+      if (model) {
+        modelContextWindow = Number(model.contextWindow ?? 0)
+      } else {
+        // The selected model ID may include a provider prefix (e.g. "Nvidianum:nvidia/...").
+        // Try stripping the prefix and matching by model ID suffix.
+        const suffix = selectedModel.split(':').pop() ?? selectedModel
+        const allModels = app.getGateway().listModels?.() ?? []
+        const fallback = allModels.find((m) => m.id === suffix || m.id.endsWith(':' + suffix))
+        if (fallback) {
+          modelContextWindow = Number(fallback.contextWindow ?? 0)
+        }
+      }
     } catch {
       /* unknown model -> no truncation budget */
     }
