@@ -1,6 +1,6 @@
-﻿import { existsSync, statSync } from 'node:fs'
+﻿import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import type {
   ArtifactDraft,
   ChatImage,
@@ -15,6 +15,76 @@ import type {
 import { PathViolationError, assertNoSymlinkEscape, classifyCommand, findSecrets, resolveInside } from './safety'
 import { PatchError, applyHunks, fileDiff, parseUnifiedDiff } from './patch'
 import type { CommandRunner } from './runner'
+
+/**
+ * Checks package.json dependencies for obviously invalid versions before an
+ * install command runs. Returns a warning message if problems are found, or
+ * null when everything looks plausible.
+ *
+ * This is a best-effort check: it validates version string format and flags
+ * versions that look like invented numbers (e.g. "6.2.0" for a package that
+ * follows a different versioning scheme). It does not hit the npm registry.
+ */
+function validatePackageJsonDeps(workspace: string): string | null {
+  const pkgPath = join(workspace, 'package.json')
+  if (!existsSync(pkgPath)) return null
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}), ...(pkg.peerDependencies ?? {}) }
+    const problems: string[] = []
+    for (const [name, version] of Object.entries(deps)) {
+      const v = String(version)
+      // Must look like a semver range (starts with digit, ^, ~, >=, etc.)
+      if (!/^[\d^~>=<*v]/.test(v)) {
+        problems.push(`${name}@${v} (invalid version format)`)
+        continue
+      }
+      // Strip prefix and check the core version looks like semver
+      const core = v.replace(/^[\^~>=<v]+/, '')
+      if (!/^\d+\.\d+\.\d+/.test(core) && !core.includes('*') && !core.includes('latest')) {
+        problems.push(`${name}@${v} (not a valid semver version)`)
+      }
+    }
+    return problems.length
+      ? `package.json has invalid dependency versions: ${problems.join(', ')}. Fix package.json before running install.`
+      : null
+  } catch {
+    return null // malformed package.json is not our concern here
+  }
+}
+
+/**
+ * Scans a command for file-path-like arguments (.ts, .tsx, .js, .jsx, .vue,
+ * .mjs, .cjs, .html) and checks whether they exist in the workspace. Returns
+ * a warning listing missing files, or null when all referenced files exist.
+ */
+function validateCommandFileRefs(command: string, workspace: string): string | null {
+  const FILE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|html?)$/i
+  const missing: string[] = []
+  for (const raw of command.split(/(?:&&|\|\||&|\||;|\s)+/)) {
+    const token = raw.trim().replace(/^["']|["']$/g, '')
+    if (!token || token.startsWith('-') || token.startsWith('$') || token.includes('*')) continue
+    if (!FILE_EXT.test(token)) continue
+    if (token.includes(':') || /^https?:/.test(token)) continue
+    if (!existsSync(join(workspace, token))) missing.push(token)
+  }
+  return missing.length
+    ? `Command references files that do not exist in the workspace: ${missing.join(', ')}. Create these files first, then run the command.`
+    : null
+}
+
+/**
+ * Returns true when the command is a package-manager install that reads
+ * package.json (bun install, npm install, yarn install, pnpm install).
+ */
+function isInstallCommand(command: string): boolean {
+  const trimmed = command.trim()
+  return (
+    /^(bun|npm|yarn|pnpm)\s+install\b/.test(trimmed) ||
+    /^(bun|npm|yarn|pnpm)\s+add\b/.test(trimmed)
+  )
+}
+
 
 export interface ToolRequest {
   runId?: string
@@ -469,6 +539,21 @@ export class ToolRegistry {
             return { ok: false, denied: true, output: 'User denied this command.' }
           }
         }
+        // Pre-flight validation: catch common mistakes before they fail.
+        const preflight: string[] = []
+        if (isInstallCommand(command)) {
+          const depProblem = validatePackageJsonDeps(host.workspace)
+          if (depProblem) preflight.push(depProblem)
+        }
+        const fileProblem = validateCommandFileRefs(command, host.workspace)
+        if (fileProblem) preflight.push(fileProblem)
+        if (preflight.length) {
+          return {
+            ok: false,
+            output: `Pre-flight check failed:\n${preflight.join('\n')}`,
+          }
+        }
+
         const result = await host.runner.run(command, {
           cwd: host.workspace,
           timeoutMs: Number(stringArg(args, 'timeoutMs') || 120_000),

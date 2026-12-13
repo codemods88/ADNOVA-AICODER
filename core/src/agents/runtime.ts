@@ -312,7 +312,7 @@ export class AgentRun {
     const MAX_FAILED_READS = 3
     /** Tracks commands that repeatedly fail so the agent stops retrying them. */
     const failedCommands = new Map<string, number>()
-    const MAX_FAILED_COMMANDS = 3
+    const MAX_FAILED_COMMANDS = 2
     this.status = 'running'
     this.emit({ type: 'run_started', role: this.options.role, task: this.options.task, modelId })
 
