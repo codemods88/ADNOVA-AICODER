@@ -8,6 +8,8 @@ export interface CommandResult {
   stderr: string
   durationMs: number
   timedOut: boolean
+  /** True when the process died from an out-of-memory condition. */
+  oom: boolean
 }
 
 export interface RunCommandOptions {
@@ -26,6 +28,8 @@ export interface CommandRunner {
 
 export const DEFAULT_TIMEOUT_MS = 120_000
 const MAX_OUTPUT = 512 * 1024
+/** Cap Node.js heap to avoid OOM on small instances (default 4GB). */
+export const DEFAULT_NODE_MAX_OLD_SPACE_MB = 2048
 
 export class LocalCommandRunner implements CommandRunner {
   constructor(private defaults: { cwd: string; env?: Record<string, string> }) {}
@@ -34,7 +38,12 @@ export class LocalCommandRunner implements CommandRunner {
     const started = Date.now()
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     const cwd = options.cwd ?? this.defaults.cwd
-    const env = augmentPath({ ...(this.defaults.env ?? {}), ...(options.env ?? {}) })
+    const env = augmentPath({
+      ...(this.defaults.env ?? {}),
+      ...(options.env ?? {}),
+      // Cap Node.js heap to avoid OOM on small instances.
+      NODE_OPTIONS: `--max-old-space-size=${DEFAULT_NODE_MAX_OLD_SPACE_MB}`,
+    })
     const proc = Bun.spawn(shellArgs(command), {
       cwd,
       env,
@@ -65,6 +74,11 @@ export class LocalCommandRunner implements CommandRunner {
         stderr,
         durationMs: Date.now() - started,
         timedOut,
+        // Detect out-of-memory crashes so the agent reports them clearly
+        // instead of a cryptic exit code.
+        oom:
+          exitCode !== 0 &&
+          /out of memory|Cannot allocate Wasm memory|Allocation failed/i.test(stderr),
       }
     } finally {
       clearTimeout(timer)

@@ -138,7 +138,7 @@ describe('workspace memory', () => {
     }
     const host: ToolHost = {
       workspace: process.cwd(),
-      runner: { run: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false }) },
+      runner: { run: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false, oom: false }) },
       requestApproval: async () => true,
       remember: async (entry) => {
         saved.push(entry as unknown as Record<string, unknown>)
@@ -160,7 +160,7 @@ describe('workspace memory', () => {
     }
     const result = await registry.execute(call, {
       workspace: process.cwd(),
-      runner: { run: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false }) },
+      runner: { run: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false, oom: false }) },
       requestApproval: async () => true,
     })
     expect(result.ok).toBe(false)

@@ -38,6 +38,7 @@ const TEMPLATES: Record<string, Record<string, string>> = {
           target: 'ES2022',
           module: 'ESNext',
           moduleResolution: 'bundler',
+          allowImportingTsExtensions: true,
           strict: true,
           esModuleInterop: true,
           skipLibCheck: true,
@@ -49,6 +50,22 @@ const TEMPLATES: Record<string, Record<string, string>> = {
       null,
       2,
     ),
+    'shims.d.ts': `declare module '*.vue' {
+  import type { DefineComponent } from 'vue'
+  const component: DefineComponent<{}, {}, any>
+  export default component
+}
+
+declare module '*.js' {
+  const content: any
+  export default content
+}
+
+declare module '*.css' {
+  const content: any
+  export default content
+}
+`,
   },
   'static-site': {
     'index.html': `<!doctype html>
@@ -332,6 +349,7 @@ export class WorkspaceManager {
         stderr: cap(redactSecrets(stderr, redactions)),
         durationMs: Date.now() - started,
         timedOut,
+        oom: /out of memory|Cannot allocate Wasm memory|Allocation failed/i.test(stderr),
       }
     } finally {
       clearTimeout(timer)
