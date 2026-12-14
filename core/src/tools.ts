@@ -58,19 +58,40 @@ function validatePackageJsonDeps(workspace: string): string | null {
  * .mjs, .cjs, .html) and checks whether they exist in the workspace. Returns
  * a warning listing missing files, or null when all referenced files exist.
  */
+/**
+ * Scans a command for file-path-like arguments (.ts, .tsx, .js, .jsx, .vue,
+ * .mjs, .cjs, .html) and checks whether they exist in the workspace. Returns
+ * a warning listing missing files, or null when all referenced files exist.
+ *
+ * Handles `cd <dir>` so that file references after a directory change are
+ * resolved relative to the new working directory (e.g.
+ * `cd frontend && vite --config vite.config.ts` finds `frontend/vite.config.ts`).
+ */
 function validateCommandFileRefs(command: string, workspace: string): string | null {
   const FILE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|html?)$/i
   const missing: string[] = []
-  for (const raw of command.split(/(?:&&|\|\||&|\||;|\s)+/)) {
-    const token = raw.trim().replace(/^["']|["']$/g, '')
+  let currentDir = workspace
+  const tokens = command.split(/(?:&&|\|\||&|\||;|\s)+/)
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!.trim().replace(/^["']|["']$/g, '')
     if (!token || token.startsWith('-') || token.startsWith('$') || token.includes('*')) continue
+    // Track directory changes so file references after `cd <dir>` resolve
+    // against the new working directory.
+    if (token === 'cd' && i + 1 < tokens.length) {
+      const next = tokens[i + 1]!.trim().replace(/^["']|["']$/g, '')
+      if (next && !next.startsWith('-')) {
+        currentDir = join(currentDir, next)
+        i++ // skip the directory argument
+        continue
+      }
+    }
     if (!FILE_EXT.test(token)) continue
     if (token.includes(':') || /^https?:/.test(token)) continue
     // node_modules paths are dependency internals, not project source files.
     // The type checker will naturally report missing dependency types; the
     // pre-flight check should not block on them.
     if (token.startsWith('node_modules/')) continue
-    if (!existsSync(join(workspace, token))) missing.push(token)
+    if (!existsSync(join(currentDir, token))) missing.push(token)
   }
   return missing.length
     ? `Command references files that do not exist in the workspace: ${missing.join(', ')}. Create these files first, then run the command.`
