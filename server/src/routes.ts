@@ -1892,6 +1892,13 @@ export function createRoutes(app: App): Router {
 
   router.post('/api/projects/:id/preview/start', mutating(async (ctx) => {
     const project = loadProject(app, ctx.user, ctx.params.id, 'write')
+    // Auto-fix common project configuration problems before starting preview:
+    // missing shims.d.ts, missing allowImportingTsExtensions, bad dev script paths.
+    // This applies to both new and existing (imported/uploaded) projects.
+    const fixes = await app.workspaces.prepareWorkspaceForRun(project.id)
+    if (fixes.length > 0) {
+      app.activity(project.id, ctx.user.id, 'workspace.auto-fixed', fixes.join('; '))
+    }
     const state = await app.previews.start(project.id)
     app.db.run(
       `INSERT INTO preview_sessions (id, project_id, port, command, status, started_at)
