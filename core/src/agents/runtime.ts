@@ -320,6 +320,9 @@ export class AgentRun {
     /** Tracks commands that repeatedly fail so the agent stops retrying them. */
     const failedCommands = new Map<string, number>()
     const MAX_FAILED_COMMANDS = 2
+    /** Total failed commands across all types in this run (stops endless retry loops). */
+    let totalFailedCommands = 0
+    const MAX_TOTAL_FAILED_COMMANDS = 10
     /** Files the run has already changed, kept in the compaction summary. */
     const editedFiles = new Set<string>()
     this.status = 'running'
@@ -523,6 +526,14 @@ export class AgentRun {
             !outcome.ok &&
             call.function.name === 'run_command'
           ) {
+            totalFailedCommands++
+            if (totalFailedCommands >= MAX_TOTAL_FAILED_COMMANDS) {
+              messages.push({
+                role: 'user',
+                content: `The run has failed ${totalFailedCommands} times running commands. Stopping to prevent endless retry loops. Please check the error messages above and fix the underlying issues (invalid package versions, missing files, etc.).`,
+              })
+              break
+            }
             const cmd = String(args.command ?? '')
             const count = (failedCommands.get(cmd) ?? 0) + 1
             failedCommands.set(cmd, count)
