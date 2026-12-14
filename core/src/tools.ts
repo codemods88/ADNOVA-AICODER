@@ -585,30 +585,36 @@ export class ToolRegistry {
             return { ok: false, denied: true, output: 'User denied this command.' }
           }
         }
-        // Pre-flight validation: catch common mistakes before they fail.
-        const preflight: string[] = []
+        // Pre-flight validation: catch common mistakes before they run.
+        const preflightWarnings: string[] = []
+        const preflightErrors: string[] = []
         if (isInstallCommand(command)) {
           const depProblem = validatePackageJsonDeps(host.workspace)
-          if (depProblem) preflight.push(depProblem)
+          if (depProblem) preflightErrors.push(depProblem)
         }
         const fileProblem = validateCommandFileRefs(command, host.workspace)
-        if (fileProblem) preflight.push(fileProblem)
+        if (fileProblem) preflightWarnings.push(fileProblem)
         const quoteProblem = unmatchedQuote(command)
         if (quoteProblem) {
-          preflight.push(
-            `Shell quoting error: unmatched ${quoteProblem} in command. Every opening quote must have a matching closing quote. Rewrite the command with balanced quotes.`
+          preflightErrors.push(
+            `Shell quoting error: unmatched ${quoteProblem} in command. Every opening quote must have a matching closing quote.`
           )
         }
-        if (preflight.length) {
+        if (preflightErrors.length) {
           return {
             ok: false,
             output:
               'Pre-flight check failed — fix these issues before running the command:\n' +
-              preflight.map((p) => `  • ${p}`).join('\n') +
+              preflightErrors.map((p) => `  • ${p}`).join('\n') +
               '\n\nDo not retry the same command. Create missing files, fix quoting, or choose a different approach.',
           }
         }
-
+        // Prepend warnings (missing files etc.) to the command output, but don't block.
+        const preflightWarning = preflightWarnings.length
+          ? 'Pre-flight warnings (non-blocking):\n' +
+            preflightWarnings.map((p) => `  • ${p}`).join('\n') +
+            '\n'
+          : ''
         const result = await host.runner.run(command, {
           cwd: host.workspace,
           timeoutMs: Number(stringArg(args, 'timeoutMs') || 120_000),
@@ -621,7 +627,7 @@ export class ToolRegistry {
         ]
           .filter(Boolean)
           .join('\n')
-        let output = `exit=${result.exitCode}${result.timedOut ? ' (timed out)' : ''}\n${body || '(no output)'}`
+        let output = preflightWarning + `exit=${result.exitCode}${result.timedOut ? ' (timed out)' : ''}\n${body || '(no output)'}`
         // Add a helpful hint for common bash syntax errors so the agent can
         // self-correct instead of retrying the same broken command.
         if (result.exitCode === 2 && result.stderr && /unexpected EOF|syntax error|unexpected end of file/i.test(result.stderr)) {
