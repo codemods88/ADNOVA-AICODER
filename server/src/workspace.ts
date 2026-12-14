@@ -364,18 +364,29 @@ export class WorkspaceManager {
               i++
               continue
             }
-            if (!existsSync(join(currentDir, token))) {
+            const tokenPath = join(currentDir, token)
+            if (!existsSync(tokenPath)) {
               // Try inserting src/ before the final segment:
               // server/index.ts → server/src/index.ts
               const parts = token.split('/')
+              let corrected = false
               if (parts.length >= 2) {
                 const candidate = [...parts.slice(0, -1), 'src', parts[parts.length - 1]].join('/')
                 if (existsSync(join(currentDir, candidate))) {
                   pkg.scripts![name] = script.split(token).join(candidate)
                   changed = true
                   fixes.push(`Auto-corrected ${name} script: ${token} → ${candidate}`)
-                  i++
-                  continue
+                  corrected = true
+                }
+              }
+              // Try removing src/ segment:
+              // server/src/index.ts → server/index.ts
+              if (!corrected && parts.length >= 3 && parts[parts.length - 2] === 'src') {
+                const candidate = [...parts.slice(0, -2), parts[parts.length - 1]].join('/')
+                if (existsSync(join(currentDir, candidate))) {
+                  pkg.scripts![name] = script.split(token).join(candidate)
+                  changed = true
+                  fixes.push(`Auto-corrected ${name} script: ${token} → ${candidate}`)
                 }
               }
             }
