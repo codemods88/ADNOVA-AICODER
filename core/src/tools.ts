@@ -66,6 +66,10 @@ function validateCommandFileRefs(command: string, workspace: string): string | n
     if (!token || token.startsWith('-') || token.startsWith('$') || token.includes('*')) continue
     if (!FILE_EXT.test(token)) continue
     if (token.includes(':') || /^https?:/.test(token)) continue
+    // node_modules paths are dependency internals, not project source files.
+    // The type checker will naturally report missing dependency types; the
+    // pre-flight check should not block on them.
+    if (token.startsWith('node_modules/')) continue
     if (!existsSync(join(workspace, token))) missing.push(token)
   }
   return missing.length
