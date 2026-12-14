@@ -390,6 +390,77 @@ export class WorkspaceManager {
       }
     }
 
+    // --- Fix 4: Auto-fix invalid semver versions in package.json ---
+    // e.g. chart.js@4 → chart.js@^4, vue-chartjs@5 → vue-chartjs@^5
+    // Bare version numbers like "4" or "5" are not valid semver.
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
+        let pkgChanged = false
+        const fixVersion = (v: string): string => {
+          // Already valid semver (has dots or starts with ^, ~, >=, etc.)
+          if (/^[\d^>=<*v]+.*\d+\.\d+\.\d+/.test(v)) return v
+          // Bare number like "4" or "5" → "^4" or "^5"
+          if (/^\d+$/.test(v)) return `^${v}`
+          // Number with minor like "4.5" → "^4.5"
+          if (/^\d+\.\d+$/.test(v)) return `^${v}`
+          return v
+        }
+        for (const section of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
+          const deps = pkg[section] as Record<string, string> | undefined
+          if (!deps) continue
+          for (const [name, version] of Object.entries(deps)) {
+            const fixed = fixVersion(version)
+            if (fixed !== version) {
+              pkg[section]![name] = fixed
+              pkgChanged = true
+              fixes.push(`Auto-fixed ${section}.${name}: "${version}" → "${fixed}"`)
+            }
+          }
+        }
+        if (pkgChanged) {
+          await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8')
+        }
+      } catch {
+        /* malformed package.json — skip */
+      }
+    }
+
+    // --- Fix 5: Auto-add missing @types/* packages for common node modules ---
+    // When the project references bcrypt, express, cors, etc. but lacks type declarations,
+    // add the corresponding @types/* package to devDependencies.
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
+        const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) }
+        const typeDeps: Record<string, string> = {
+          bcrypt: '@types/bcrypt',
+          cors: '@types/cors',
+          express: '@types/express',
+          jsonwebtoken: '@types/jsonwebtoken',
+          multer: '@types/multer',
+          nodemailer: '@types/nodemailer',
+          uuid: '@types/uuid',
+          pdfmake: '@types/pdfmake',
+          docx: '@types/docx',
+        }
+        let pkgChanged = false
+        for (const [dep, typeDep] of Object.entries(typeDeps)) {
+          if (deps[dep] && !deps[typeDep]) {
+            if (!pkg.devDependencies) pkg.devDependencies = {}
+            pkg.devDependencies[typeDep] = '^0.0.0' // will be resolved by bun install
+            pkgChanged = true
+            fixes.push(`Auto-added ${typeDep} to devDependencies (missing types for ${dep})`)
+          }
+        }
+        if (pkgChanged) {
+          await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8')
+        }
+      } catch {
+        /* malformed package.json — skip */
+      }
+    }
+
     return fixes
   }
 
