@@ -461,6 +461,14 @@ export class WorkspaceManager {
       }
     }
 
+    // --- Fix 6: Auto-install node_modules when missing ---
+    // Without node_modules, nothing works: bun run, bunx tsc, etc. all fail.
+    const nodeModulesPath = join(workspace.root, 'node_modules')
+    const packageJsonPath = join(workspace.root, 'package.json')
+    if (existsSync(packageJsonPath) && !existsSync(join(nodeModulesPath, '.package-lock.json'))) {
+      fixes.push('Run bun install to install node_modules')
+    }
+
     return fixes
   }
 
