@@ -477,7 +477,21 @@ export class WorkspaceManager {
     const nodeModulesPath = join(workspace.root, 'node_modules')
     const packageJsonPath = join(workspace.root, 'package.json')
     if (existsSync(packageJsonPath) && !existsSync(join(nodeModulesPath, '.package-lock.json'))) {
-      fixes.push('Run bun install to install node_modules')
+      try {
+        const proc = Bun.spawn(['bun', 'install'], { cwd: workspace.root, stdout: 'pipe', stderr: 'pipe' })
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ])
+        if (exitCode === 0) {
+          fixes.push('Installed node_modules with bun install')
+        } else {
+          fixes.push(`bun install failed: ${(stderr || stdout).slice(0, 200)}`)
+        }
+      } catch {
+        fixes.push('Run bun install to install node_modules')
+      }
     }
 
     return fixes
