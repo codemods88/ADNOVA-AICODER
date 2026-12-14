@@ -1,7 +1,15 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { assertNoSymlinkEscape, augmentPath, redactSecrets, resolveInside, scrubEnv, shellArgs } from '@adnova/core'
+import {
+  DEFAULT_NODE_MAX_OLD_SPACE_MB,
+  assertNoSymlinkEscape,
+  augmentPath,
+  redactSecrets,
+  resolveInside,
+  scrubEnv,
+  shellArgs,
+} from '@adnova/core'
 import type { CommandResult, RunCommandOptions } from '@adnova/core'
 
 export interface Workspace {
@@ -127,6 +135,16 @@ createRoot(document.getElementById('root')).render(
 }
 h1 { font-size: 2rem; }
 p { opacity: 0.8; }
+`,
+    'shims.d.ts': `declare module '*.css' {
+  const content: any
+  export default content
+}
+
+declare module '*.jsx' {
+  const content: any
+  export default content
+}
 `,
   },
   'node-api': {
@@ -267,6 +285,8 @@ export class WorkspaceManager {
       ...scrubEnv(process.env),
       ...injected,
       ...(options.env ?? {}),
+      // Cap Node.js heap to avoid OOM on small instances.
+      NODE_OPTIONS: `--max-old-space-size=${DEFAULT_NODE_MAX_OLD_SPACE_MB}`,
     })
 
     if (this.options.sandboxMode === 'docker') {
