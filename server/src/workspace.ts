@@ -325,26 +325,45 @@ export class WorkspaceManager {
         let changed = false
         for (const [name, script] of Object.entries(scripts)) {
           if (typeof script !== 'string') continue
-          const cmd = String(script)
-          const FILE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|html?)$/i
+          let cmd = String(script)
+          const FILE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue)$/i
           let currentDir = workspace.root
           const tokens = cmd.split(/(?:&&|\|\||&|\||;|\s)+/)
-          for (let i = 0; i < tokens.length; i++) {
+          let i = 0
+          while (i < tokens.length) {
             const token = tokens[i]!.trim().replace(/^["']|["']$/g, '')
-            if (!token || token.startsWith('-') || token.startsWith('$') || token.includes('*')) continue
+            if (!token || token.startsWith('-') || token.startsWith('$') || token.includes('*')) {
+              i++
+              continue
+            }
             // Track directory changes so file references after `cd <dir>` resolve
             // against the new working directory (e.g. `cd frontend && vite`).
             if (token === 'cd' && i + 1 < tokens.length) {
               const next = tokens[i + 1]!.trim().replace(/^["']|["']$/g, '')
               if (next && !next.startsWith('-')) {
                 currentDir = join(currentDir, next)
-                i++ // skip the directory argument
+                i += 2 // skip `cd` and the directory argument
                 continue
               }
             }
-            if (!FILE_EXT.test(token)) continue
-            if (token.includes(':') || /^https?:/.test(token)) continue
-            if (token.startsWith('node_modules/')) continue
+            // Skip HTML files — they are not runnable scripts for `bun run`.
+            // `bun run index.html` is invalid; index.html is served by the dev server.
+            if (/\.html?$/i.test(token)) {
+              i++
+              continue
+            }
+            if (!FILE_EXT.test(token)) {
+              i++
+              continue
+            }
+            if (token.includes(':') || /^https?:/.test(token)) {
+              i++
+              continue
+            }
+            if (token.startsWith('node_modules/')) {
+              i++
+              continue
+            }
             if (!existsSync(join(currentDir, token))) {
               // Try inserting src/ before the final segment:
               // server/index.ts → server/src/index.ts
@@ -355,28 +374,12 @@ export class WorkspaceManager {
                   pkg.scripts![name] = script.split(token).join(candidate)
                   changed = true
                   fixes.push(`Auto-corrected ${name} script: ${token} → ${candidate}`)
-                  continue
-                }
-              }
-              // Try moving index.html from frontend/ to root level:
-              // frontend/index.html → index.html
-              if (token.includes('index.html')) {
-                const rootIndex = join(currentDir, 'index.html')
-                if (existsSync(rootIndex)) {
-                  pkg.scripts![name] = script.split(token).join('index.html')
-                  changed = true
-                  fixes.push(`Auto-corrected ${name} script: ${token} → index.html`)
-                  continue
-                }
-                const frontendSrcIndex = join(currentDir, 'frontend', 'src', 'index.html')
-                if (existsSync(frontendSrcIndex)) {
-                  pkg.scripts![name] = script.split(token).join('frontend/src/index.html')
-                  changed = true
-                  fixes.push(`Auto-corrected ${name} script: ${token} → frontend/src/index.html`)
+                  i++
                   continue
                 }
               }
             }
+            i++
           }
         }
         if (changed) {

@@ -629,7 +629,7 @@ function resolveManager(manager: string): string {
  * `cd frontend && vite --config vite.config.ts` finds `frontend/vite.config.ts`).
  */
 function scriptReferencesMissingFiles(script: string, root: string): { missing: string[] } | null {
-  const FILE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|html?|css|json)$/i
+  const FILE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue)$/i
   const missing: string[] = []
   let currentDir = root
   const tokens = script.split(/(?:&&|\|\||&|\||;|\s)+/)
@@ -646,6 +646,8 @@ function scriptReferencesMissingFiles(script: string, root: string): { missing: 
         continue
       }
     }
+    // Skip HTML files — they are not runnable scripts for `bun run`.
+    if (/\.html?$/i.test(token)) continue
     if (!FILE_EXT.test(token)) continue
     if (token.includes(':') || /^https?:/.test(token)) continue
     if (!existsSync(join(currentDir, token))) missing.push(token)
