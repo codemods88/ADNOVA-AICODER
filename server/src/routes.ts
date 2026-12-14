@@ -1213,6 +1213,13 @@ export function createRoutes(app: App): Router {
         maxSteps,
         maxDurationMs,
       )
+      // Auto-fix common project configuration problems before the agent starts:
+      // missing shims.d.ts, missing allowImportingTsExtensions, bad dev script paths.
+      // This applies to both new and existing (imported/uploaded) projects.
+      const fixes = await app.workspaces.prepareWorkspaceForRun(project.id)
+      if (fixes.length > 0) {
+        app.activity(project.id, ctx.user.id, 'workspace.auto-fixed', fixes.join('; '))
+      }
       const run = app.orchestrator.start({
         runId,
         projectId: project.id,

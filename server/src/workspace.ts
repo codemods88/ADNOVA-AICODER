@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   DEFAULT_NODE_MAX_OLD_SPACE_MB,
@@ -268,6 +268,97 @@ export class WorkspaceManager {
     }
     await walk(this.rootFor(projectId).root).catch(() => undefined)
     return total
+  }
+
+  /**
+   * Auto-fixes common project configuration problems before an agent run starts.
+   * This ensures both new and existing (imported/uploaded) projects work
+   * without manual intervention:
+   *   - Adds shims.d.ts for Vue/JS/CSS type declarations when missing.
+   *   - Adds allowImportingTsExtensions to tsconfig.json when missing.
+   *   - Auto-corrects dev script paths referencing missing files.
+   */
+  async prepareWorkspaceForRun(projectId: string): Promise<string[]> {
+    const workspace = this.rootFor(projectId)
+    const fixes: string[] = []
+
+    // --- Fix 1: Add shims.d.ts for Vue/JS/CSS type declarations when missing ---
+    const frontendSrc = join(workspace.root, 'frontend', 'src')
+    const shimsPath = join(frontendSrc, 'shims.d.ts')
+    const hasVueOrJs = existsSync(join(frontendSrc, 'App.vue'))
+      || existsSync(join(frontendSrc, 'main.ts'))
+      || existsSync(join(frontendSrc, 'main.jsx'))
+      || existsSync(join(frontendSrc, 'App.tsx'))
+      || existsSync(join(frontendSrc, 'App.js'))
+    if (hasVueOrJs && !existsSync(shimsPath)) {
+      await writeFile(
+        shimsPath,
+        `declare module '*.vue' {\n  import type { DefineComponent } from 'vue'\n  const component: DefineComponent<{}, {}, any>\n  export default component\n}\n\ndeclare module '*.js' {\n  const content: any\n  export default content\n}\n\ndeclare module '*.css' {\n  const content: any\n  export default content\n}\n\ndeclare module '*.jsx' {\n  const content: any\n  export default content\n}\n`,
+        'utf8',
+      )
+      fixes.push('Added frontend/src/shims.d.ts for Vue/JS/CSS type declarations')
+    }
+
+    // --- Fix 2: Add allowImportingTsExtensions to tsconfig.json when missing ---
+    const tsconfigPath = join(workspace.root, 'tsconfig.json')
+    if (existsSync(tsconfigPath)) {
+      try {
+        const tsconfig = JSON.parse(await readFile(tsconfigPath, 'utf8'))
+        const co = tsconfig.compilerOptions ?? {}
+        if (!co.allowImportingTsExtensions) {
+          co.allowImportingTsExtensions = true
+          tsconfig.compilerOptions = co
+          await writeFile(tsconfigPath, JSON.stringify(tsconfig, null, 2) + '\n', 'utf8')
+          fixes.push('Added allowImportingTsExtensions to tsconfig.json')
+        }
+      } catch {
+        /* malformed tsconfig.json — skip */
+      }
+    }
+
+    // --- Fix 3: Auto-correct dev script paths referencing missing files ---
+    const pkgPath = join(workspace.root, 'package.json')
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
+        const scripts = pkg.scripts ?? {}
+        let changed = false
+        for (const [name, script] of Object.entries(scripts)) {
+          if (typeof script !== 'string') continue
+          const cmd = String(script)
+          const FILE_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|html?)$/i
+          for (const raw of cmd.split(/(?:&&|\|\||&|\||;|\s)+/)) {
+            const token = raw.trim().replace(/^["']|["']$/g, '')
+            if (!token || token.startsWith('-') || token.startsWith('$') || token.includes('*')) continue
+            if (!FILE_EXT.test(token)) continue
+            if (token.includes(':') || /^https?:/.test(token)) continue
+            if (token.startsWith('node_modules/')) continue
+            // Handle cd directory changes
+            let currentDir = workspace.root
+            if (token === 'cd') continue
+            if (!existsSync(join(currentDir, token))) {
+              // Try inserting src/ before the final segment
+              const parts = token.split('/')
+              if (parts.length >= 2) {
+                const candidate = [...parts.slice(0, -1), 'src', parts[parts.length - 1]].join('/')
+                if (existsSync(join(currentDir, candidate))) {
+                  pkg.scripts![name] = script.split(token).join(candidate)
+                  changed = true
+                  fixes.push(`Auto-corrected ${name} script: ${token} → ${candidate}`)
+                }
+              }
+            }
+          }
+        }
+        if (changed) {
+          await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8')
+        }
+      } catch {
+        /* malformed package.json — skip */
+      }
+    }
+
+    return fixes
   }
 
   /**
