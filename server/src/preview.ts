@@ -11,6 +11,14 @@ export interface PreviewState {
   port: number
   url: string
   /**
+   * When the dev script starts both an Express backend and a Vite dev server
+   * (e.g. `bun run server/src/index.ts & vite --config frontend/vite.config.ts`),
+   * this holds the Vite dev server port so frontend asset requests can be
+   * proxied to it instead of the Express backend (which only serves API routes
+   * in development mode).
+   */
+  vitePort?: number
+  /**
    * Capability for the sandboxed preview. The frame has an opaque origin, so
    * its subresources cannot present the app session cookie; this token in the
    * path authorises them instead.
@@ -74,6 +82,14 @@ export class PreviewManager {
       if (state.status === 'starting') {
         const detected = detectPortFromLine(line)
         if (detected && detected !== state.port) state.port = detected
+        // Vite prints "Local:   http://localhost:5174/" — capture its port so
+        // frontend asset requests can be proxied to the Vite dev server instead
+        // of the Express backend (which only serves API routes in dev mode).
+        const viteMatch = line.match(/Local:\s*http:\/\/localhost:(\d{2,5})\//)
+        if (viteMatch) {
+          const vitePort = Number(viteMatch[1])
+          if (vitePort && vitePort !== state.port) state.vitePort = vitePort
+        }
       }
     }
     if (state.logs.length > LOG_LIMIT) state.logs.splice(0, state.logs.length - LOG_LIMIT)
@@ -294,7 +310,10 @@ export class PreviewManager {
   upstreamSocketUrl(projectId: string, path: string, search = ''): string | null {
     const state = this.sessions.get(projectId)
     if (!state || state.status !== 'running') return null
-    return `ws://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}${search}`
+    // Vite's HMR client connects via WebSocket; route to the Vite dev server
+    // when both Express and Vite are running.
+    const port = state.vitePort ?? state.port
+    return `ws://127.0.0.1:${port}/${path.replace(/^\/+/, '')}${search}`
   }
 
   async proxy(
@@ -314,9 +333,13 @@ export class PreviewManager {
     } catch {
       /* relative URL */
     }
-    const target = `http://127.0.0.1:${state.port}/${path.replace(/^\/+/, '')}${search}`
+    // When the dev script starts both an Express backend and a Vite dev server,
+    // route frontend requests (non-API) to Vite and API requests to Express.
+    const isApi = path.startsWith('/api/')
+    const upstreamPort = state.vitePort && !isApi ? state.vitePort : state.port
+    const target = `http://127.0.0.1:${upstreamPort}/${path.replace(/^\/+/, '')}${search}`
     const headers = new Headers()
-    const upstreamOrigin = `http://127.0.0.1:${state.port}`
+    const upstreamOrigin = `http://127.0.0.1:${upstreamPort}`
     req.headers.forEach((value, key) => {
       const lower = key.toLowerCase()
       if (['host', 'cookie', 'authorization', 'connection', 'accept-encoding'].includes(lower)) return
