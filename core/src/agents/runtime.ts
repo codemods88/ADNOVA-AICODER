@@ -534,6 +534,22 @@ export class AgentRun {
               failedCommands.delete(cmd)
             }
           }
+          // Stop the agent from retrying empty apply_patch patches endlessly.
+          if (
+            !outcome.ok &&
+            call.function.name === 'apply_patch' &&
+            /patch must not be empty/i.test(outcome.output ?? '')
+          ) {
+            const count = (failedCommands.get('apply_patch') ?? 0) + 1
+            failedCommands.set('apply_patch', count)
+            if (count >= MAX_FAILED_COMMANDS) {
+              messages.push({
+                role: 'user',
+                content: `The apply_patch tool has failed ${count} times with an empty patch. Stop retrying it — generate a non-empty patch or report the blocker to the user.`,
+              })
+              failedCommands.delete('apply_patch')
+            }
+          }
           if (outcome.images?.length && seesImages) {
             messages.push({
               role: 'user',
