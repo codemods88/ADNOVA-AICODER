@@ -477,20 +477,60 @@ export class WorkspaceManager {
     const nodeModulesPath = join(workspace.root, 'node_modules')
     const packageJsonPath = join(workspace.root, 'package.json')
     if (existsSync(packageJsonPath) && !existsSync(join(nodeModulesPath, '.package-lock.json'))) {
-      try {
+      const pkg = JSON.parse(await readFile(packageJsonPath, 'utf8'))
+      let installAttempts = 0
+      const maxInstallAttempts = 3
+      let installOk = false
+      let pkgChanged = false
+
+      while (installAttempts < maxInstallAttempts && !installOk) {
+        installAttempts++
         const proc = Bun.spawn(['bun', 'install'], { cwd: workspace.root, stdout: 'pipe', stderr: 'pipe' })
         const [stdout, stderr, exitCode] = await Promise.all([
           new Response(proc.stdout).text(),
           new Response(proc.stderr).text(),
           proc.exited,
         ])
+
         if (exitCode === 0) {
           fixes.push('Installed node_modules with bun install')
+          installOk = true
         } else {
-          fixes.push(`bun install failed: ${(stderr || stdout).slice(0, 200)}`)
+          const stderrText = stderr || stdout || ''
+          // Parse E404 errors to find packages with bad version specs
+          const badPackages: string[] = []
+          const e404Regex = /No match found for version ([^\s]+)/g
+          let match
+          while ((match = e404Regex.exec(stderrText)) !== null) {
+            badPackages.push(match[1])
+          }
+
+          if (badPackages.length > 0) {
+            // Fix each bad package version to * (latest)
+            for (const section of ['dependencies', 'devDependencies', 'peerDependencies'] as const) {
+              const deps = pkg[section] as Record<string, string> | undefined
+              if (!deps) continue
+              for (const [name, version] of Object.entries(deps)) {
+                if (badPackages.includes(`${name}@${version}`) || badPackages.includes(name)) {
+                  pkg[section]![name] = '*'
+                  pkgChanged = true
+                  fixes.push(`Auto-fixed ${section}.${name}: "${version}" → "*"`)
+                }
+              }
+            }
+            if (pkgChanged) {
+              await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8')
+            }
+            continue // Retry bun install with fixed package.json
+          }
+
+          // If no bad packages found, report the error
+          fixes.push(`bun install failed: ${stderrText.slice(0, 200)}`)
+          break
         }
-      } catch {
-        fixes.push('Run bun install to install node_modules')
+      }
+      if (!installOk) {
+        fixes.push('bun install failed after retries — check package.json versions')
       }
     }
 
