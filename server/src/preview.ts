@@ -80,14 +80,12 @@ export class PreviewManager {
       // Frameworks such as Vite and Next ignore PORT and print the port they
       // actually bound. Trust that over the port we asked for.
       if (state.status === 'starting') {
-        // Don't overwrite state.port based on log detection — state.port is
-        // the port we passed via PORT env var, and the dev server should listen
-        // on it. We only log detected ports for diagnostics.
+        // Trust the port the dev server actually bound to (from its logs)
+        // rather than the PORT env var we passed — many dev servers (Vite,
+        // Next.js, etc.) ignore PORT and pick their own port.
         const detected = detectPortFromLine(line)
         if (detected && detected !== state.port) {
-          console.log(
-            `[adnova] dev server announced port ${detected}, but keeping configured port ${state.port}`
-          )
+          state.port = detected
         }
         // Vite prints "Local:   http://localhost:5174/" — capture its port so
         // frontend asset requests can be proxied to the Vite dev server instead
